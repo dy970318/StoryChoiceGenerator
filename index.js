@@ -1,10 +1,11 @@
 (()=>{
 "use strict";
-console.log("[StoryChoiceGenerator] v1.5.42 Loaded · Unified List Icon on FloatBall · 3-Platform Universal");
+console.log("[StoryChoiceGenerator] v1.5.47 Loaded · Comprehensive Audit & Bugfix Release · 3-Platform Universal");
 
 const STORAGE={
   history:"scg-history",
   template:"scg-prompt-template",
+  templateMeta:"scg-template-meta",
   theme:"scg-theme",
   apiProfiles:"scg-api-profiles",
   apiMode:"scg-api-mode",
@@ -127,6 +128,8 @@ function storageRemove(key){
 }
 
 let choices=[],selected=[],generating=false,currentHistory=0,currentPage="main";
+let generatingTemplate=false,lastTplTopic="",lastTplGenStatus="";
+let lastPresetScan={checked:false,presetName:"",candidates:[],activeId:"",message:""};
 let lastStatusText="等待生成...";
 const DEFAULT_READ_FLOORS=10, DEFAULT_HISTORY_LIMIT=20, DEFAULT_HISTORY_FLOOR_GAP=10;
 
@@ -157,7 +160,29 @@ function getHistoryLimit(){const n=Number(storageGet(STORAGE.historyLimit,DEFAUL
 function getHistoryFloorGap(){const n=Number(storageGet(STORAGE.historyFloorGap,DEFAULT_HISTORY_FLOOR_GAP));return Number.isFinite(n)&&n>0?n:DEFAULT_HISTORY_FLOOR_GAP}
 function setHistory(h){const limit=getHistoryLimit();storageSet(STORAGE.history,JSON.stringify((Array.isArray(h)?h:[]).slice(0,limit)))}
 function getTemplate(){return storageGet(STORAGE.template)||DEFAULT_TEMPLATE}
-function setTemplate(v){storageSet(STORAGE.template,v)}
+function getTemplateMeta(){
+  if(!storageGet(STORAGE.template))return {source:"default",label:""};
+  try{
+    const m=JSON.parse(storageGet(STORAGE.templateMeta,"null")||"null");
+    if(m&&typeof m==="object"&&m.source)return m;
+  }catch(e){}
+  return {source:"manual",label:""};
+}
+function setTemplate(v,meta={source:"manual",label:""}){
+  storageSet(STORAGE.template,v);
+  storageSet(STORAGE.templateMeta,JSON.stringify(meta||{source:"manual",label:""}));
+}
+function clearCustomTemplate(){
+  storageRemove(STORAGE.template);
+  storageRemove(STORAGE.templateMeta);
+}
+function formatTemplateSourceLabel(){
+  const m=getTemplateMeta();
+  if(m.source==="default")return "插件内置默认模板";
+  if(m.source==="preset")return `当前预设条目${m.label?`「${m.label}」`:""}`;
+  if(m.source==="ai")return `智能生成模板${m.label?`（${m.label}）`:""}`;
+  return "手动自定义模板";
+}
 function getTheme(){const t=storageGet(STORAGE.theme);return ["day","night","st"].includes(t)?t:"day"}
 function getEntryModes(){
   try{
@@ -196,7 +221,7 @@ function getInput(){
   return document.querySelector("#send_textarea")
     ||document.querySelector("textarea#prompt-textarea")
     ||document.querySelector("#form_sheld textarea")
-    ||document.querySelector("textarea:not(#scg-template)");
+    ||document.querySelector("textarea:not(#scg-template):not([id^='scg-'])");
 }
 function normalizeInputSpacing(s){return String(s||"").replace(/\r/g,"").replace(/\n[ \t]*\n(?:[ \t]*\n)+/g,"\n\n").trim()}
 function getOrderedSelectedMarkers(){
@@ -210,7 +235,9 @@ function selectedPluginContents(){
 }
 function stripKnownPluginBlocks(value){
   let s=String(value||"").replace(/\r/g,"");
-  for(const content of selectedPluginContents()){
+  // 按文本长度从长到短依次剥离，防止较短选项恰好是较长选项的子串时误截断
+  const contents=[...selectedPluginContents()].sort((a,b)=>b.length-a.length);
+  for(const content of contents){
     const idx=s.indexOf(content);
     if(idx>=0)s=s.slice(0,idx)+s.slice(idx+content.length);
   }
@@ -413,55 +440,807 @@ function floorFromContext(ctx){
   return null;
 }
 
-const OPTION_START_RE=/^(?:[-*•]\s*)?(?:\*{1,2})?(?:[①②③④⑤⑥⑦⑧⑨⑩]|\d+)[.、)）]?\s*(?:\*{1,2})?\s*[\[【]([^\]】]+)[\]】]\s*(?:\*{1,2})?/;
+// 带明确编号前缀（①..⑩ / 1. / A.）的方括号选项行，或 〔O1〕 编号标签行
+const NUMBERED_BRACKET_OPTION_RE=/^(?:[-*•]\s*)?(?:\*{1,2})?(?:(?:[①②③④⑤⑥⑦⑧⑨⑩]|[ⅠⅡⅢⅣⅤⅥⅦⅧ]|[A-J][.、)）]|\d{1,2}[.、)）]?)\s*(?:\*{1,2})?\s*[\[【〔]([^\]】〕]+)[\]】〕]|[\[【〔]\s*(O\d{1,2})\s*[\]】〕])\s*(?:\*{1,2})?/i;
+// 无编号前缀但同一行紧跟正文的 [类型] 正文（不匹配独占一行的 [小标题]）
+const INLINE_TAG_OPTION_RE=/^(?:[-*•]\s*)?(?:\*{1,2})?[\[【〔]([^\]】〕]{1,12})[\]】〕](?:\*{1,2})?\s*[:：|｜\-—]?\s*(\S[\s\S]*)$/;
+const OPTION_START_RE=/^(?:[-*•]\s*)?(?:\*{1,2})?(?:[①②③④⑤⑥⑦⑧⑨⑩]|[ⅠⅡⅢⅣⅤⅥⅦⅧ]|[A-J][.、)）]|\d{1,2}[.、)）]?)?\s*(?:\*{1,2})?\s*[\[【〔]([^\]】〕]+)[\]】〕]\s*(?:\*{1,2})?/;
+const PLAIN_OPTION_START_RE=/^(?:[-*•]\s*)?(?:\*{1,2})?(?:(?:选项|分支|方案|点单笺?)\s*([一二三四五六七八九十\dA-J]+)\s*[:：.、)）|｜]?|([①②③④⑤⑥⑦⑧⑨⑩]|[ⅠⅡⅢⅣⅤⅥⅦⅧ])|[(\（]?([A-J]|\d{1,2})[.、:：)）|｜])\s*(?:\*{1,2})?\s*(.+)$/;
+const CN_NUM_MAP={"两":2,"二":2,"三":3,"四":4,"五":5,"六":6,"七":7,"八":8,"九":9,"十":10};
+const CIRCLED_NUMS="①②③④⑤⑥⑦⑧⑨⑩";
+
+function parseCnOrDigitCount(tok){
+  const s=String(tok||"").trim();
+  if(CN_NUM_MAP[s])return CN_NUM_MAP[s];
+  if(/^\d+$/.test(s)){
+    const n=Number(s);
+    if(n>=2&&n<=12)return n;
+  }
+  return null;
+}
+
+function unwrapOuterParens(str){
+  const s=String(str||"").trim();
+  if((s.startsWith("(")&&s.endsWith(")"))||(s.startsWith("（")&&s.endsWith("）"))){
+    let depth=0;
+    let balancedThroughout=true;
+    for(let idx=0;idx<s.length;idx++){
+      const ch=s[idx];
+      if(ch==="("||ch==="（")depth++;
+      else if(ch===")"||ch==="）")depth--;
+      if(depth===0&&idx<s.length-1){
+        balancedThroughout=false;
+        break;
+      }
+    }
+    const inner=s.slice(1,-1).trim();
+    if(balancedThroughout&&inner)return inner;
+  }
+  return s;
+}
 
 function cleanGeneratedText(raw){
   let t=String(raw||"").replace(/\r/g,"");
   t=t.replace(/<think>[\s\S]*?<\/think>/gi,"").replace(/<thinking>[\s\S]*?<\/thinking>/gi,"");
+  const xmlWrap=t.match(/<(options|choices|story_options|action_options|plot_options|branches|剧情选项|行动选项)\b[^>]*>([\s\S]*?)<\/\1>/i);
+  if(xmlWrap&&xmlWrap[2]?.trim())t=xmlWrap[2];
+  t=t.replace(/<summary\b[^>]*>[\s\S]*?<\/summary>/gi,"\n");
+  t=t.replace(/<\/?(?:details|options|choices|story_options|action_options|plot_options|branches|剧情选项|行动选项|命运琥珀)\b[^>]*>/gi,"\n");
+  // 剥离独立成行的自定义 XML/HTML 包裹标签（防止如 </命运琥珀> 等自定义闭合标签拼入最后一条选项）
+  t=t.replace(/(?:^|\n)\s*<\/?[\u4e00-\u9fa5a-zA-Z0-9_:-]{2,24}>\s*(?=\n|$)/g,"\n");
   t=t.replace(/```[a-zA-Z0-9_-]*\n?/g,"").replace(/```/g,"");
   return t.trim();
 }
 function isHeaderLine(line){
-  return /^(?:#+\s*)?(?:\*{1,2})?[\[【]\s*剧情选项\s*[\]】](?:\*{1,2})?\s*:?\s*$/.test(String(line||"").trim());
+  const s=String(line||"").trim();
+  if(/^(?:#+\s*)?(?:\*{1,2})?[\[【〔《]?\s*(?:剧情选项|行动选项|分支选项|剧情分支|选项列表|后续选项|下一步行动选项|下一步剧情走向选项|下一杯|下一杯规则|点单笺|强制输出格式|生成法则)\s*[\]】〕》]?(?:\*{1,2})?\s*[:：]?\s*$/.test(s))return true;
+  // 任何无编号且独占一行的 [标题] / 【标题】（非 〔O1〕 类选项编号）均视为段落标题而非选项本体
+  if(/^(?:#+\s*)?(?:\*{1,2})?[\[【]([^\]】]{1,20})[\]】](?:\*{1,2})?\s*[:：]?\s*$/.test(s)&&!/^[\[【]\s*O\d{1,2}\s*[\]】]$/i.test(s))return true;
+  if(/^#{1,4}\s+/.test(s))return true;
+  return false;
+}
+function isBracketOptionLine(line){
+  if(isHeaderLine(line))return false;
+  return NUMBERED_BRACKET_OPTION_RE.test(line)||INLINE_TAG_OPTION_RE.test(line);
 }
 function normalizeOption(raw,i){
   let s=String(raw||"").trim();
   const m=s.match(OPTION_START_RE);
-  if(m){
-    const label=m[1].trim()||`选项${i+1}`;
-    const content=s.slice(m[0].length).replace(/^[:：\-—\s]+/,"").trim();
-    return {id:`${Date.now()}_${i}_${Math.random().toString(36).slice(2)}`,label,content};
+  if(m&&!isHeaderLine(s)){
+    const rawTag=m[1].trim();
+    const body=unwrapOuterParens(s.slice(m[0].length).replace(/^[:：|｜\-—\s]+/,"").trim());
+    if(/^(?:O\d+|0?\d+|[A-J]|选项\s*\d+|分支\s*\d+)$/i.test(rawTag)){
+      const tm=body.match(/^(?:\*{1,2})?([^：:|｜—\-*\n“”"'，。！？]{2,12})(?:\*{1,2})?\s*(?:[｜|：:]|——|--)\s*(.+)$/);
+      if(tm&&tm[2]?.trim()){
+        return {id:`${Date.now()}_${i}_${Math.random().toString(36).slice(2)}`,label:`${rawTag.toUpperCase()}·${tm[1].trim()}`,content:unwrapOuterParens(tm[2].trim())};
+      }
+      return {id:`${Date.now()}_${i}_${Math.random().toString(36).slice(2)}`,label:`选项 ${rawTag.toUpperCase()}`,content:body};
+    }
+    const label=rawTag||`选项${i+1}`;
+    return {id:`${Date.now()}_${i}_${Math.random().toString(36).slice(2)}`,label,content:body};
+  }
+  const pm=s.match(PLAIN_OPTION_START_RE);
+  if(pm){
+    const indexTag=pm[1]||pm[2]||pm[3]||String(i+1);
+    const body=unwrapOuterParens(String(pm[4]||"").trim());
+    const titleMatch=body.match(/^(?:\*{1,2})?([^：:|｜—\-*\n“”"'，。！？]{2,14})(?:\*{1,2})?\s*(?:[｜|：:]|——|--|[—\-])\s*(.+)$/);
+    if(titleMatch&&titleMatch[2]?.trim()){
+      const rawTitle=titleMatch[1].trim();
+      const label=(/^[A-J]$/i.test(indexTag)&&!rawTitle.toUpperCase().startsWith(indexTag.toUpperCase()))?`${indexTag.toUpperCase()}·${rawTitle}`:rawTitle;
+      return {id:`${Date.now()}_${i}_${Math.random().toString(36).slice(2)}`,label,content:unwrapOuterParens(titleMatch[2].trim())};
+    }
+    const fallbackLabel=/^[A-J]$/i.test(indexTag)?`选项 ${indexTag.toUpperCase()}`:`选项${indexTag}`;
+    return {id:`${Date.now()}_${i}_${Math.random().toString(36).slice(2)}`,label:fallbackLabel,content:body};
   }
   s=s.replace(/^(?:[-*•]\s*)?(?:\*{1,2})?(?:[①②③④⑤⑥⑦⑧⑨⑩]|\d+)[.、)）]?\s*(?:\*{1,2})?\s*/,"");
-  const tag=s.match(/^[\[【]([^\]】]+)[\]】]\s*(?:\*{1,2})?/);
+  const tag=s.match(/^[\[【〔]([^\]】〕]+)[\]】〕]\s*(?:\*{1,2})?/);
   const label=tag?(tag[1].trim()||`选项${i+1}`):`选项${i+1}`;
-  const content=tag?s.slice(tag[0].length).replace(/^[:：\-—\s]+/,"").trim():s;
+  const content=unwrapOuterParens(tag?s.slice(tag[0].length).replace(/^[:：|｜\-—\s]+/,"").trim():s);
   return {id:`${Date.now()}_${i}_${Math.random().toString(36).slice(2)}`,label,content};
 }
 function getExpectedCount(t){
-  const matches=[...String(t||"").matchAll(/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*{1,2})?(?:[①②③④⑤⑥⑦⑧⑨⑩]|\d+)[.、)）]?\s*(?:\*{1,2})?\s*[\[【]([^\]】]+)[\]】]/g)];
-  const labels=[...new Set(matches.map(m=>m[1].trim()).filter(Boolean))];
-  return labels.length||6;
+  const s=String(t||"");
+  const mRange=s.match(/(?:输出|生成|提供|给出|列出|附上|附带|设计)[^\n。；]{0,12}?([2-9])\s*[-~～至到]\s*([3-9]|10)\s*[个条项种张份]/);
+  if(mRange)return Number(mRange[2]);
+
+  const explicit=[];
+  for(const m of s.matchAll(/(?:输出|生成|提供|给出|列出|附上|附带|设计)[^\n。；]{0,18}?([2-9]|10|[两二三四五六七八九十])\s*[个条项种张份][^\n。；]{0,16}?(?:提案|选项|分支|行动|方向|走向|抉择|点单笺?)/g)){
+    const n=parseCnOrDigitCount(m[1]);
+    if(n)explicit.push(n);
+  }
+  if(explicit.length)return explicit[explicit.length-1];
+
+  const oTagNums=[...s.matchAll(/[\[【〔]\s*O(\d{1,2})\s*[\]】〕]/gi)].map(m=>Number(m[1]));
+  if(oTagNums.length>=2&&Math.max(...oTagNums)>=2&&Math.max(...oTagNums)<=12)return Math.max(...oTagNums);
+
+  let maxCircled=0;
+  for(const ch of s){
+    const idx=CIRCLED_NUMS.indexOf(ch);
+    if(idx>=0&&idx+1>maxCircled)maxCircled=idx+1;
+  }
+  if(maxCircled>=2)return maxCircled;
+
+  const numMatches=[...s.matchAll(/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*{1,2})?(\d{1,2})[.、)）]\s*(?:\*{1,2})?\s*[\[【〔][^\]】〕]+[\]】〕]/g)].map(m=>Number(m[1]));
+  if(numMatches.length&&Math.max(...numMatches)>=2&&Math.max(...numMatches)<=12)return Math.max(...numMatches);
+
+  const letterMatches=[...s.matchAll(/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*{1,2})?([A-J])[.、)）]\s*\S/g)].map(m=>m[1].toUpperCase().charCodeAt(0)-64);
+  if(letterMatches.length>=2&&Math.max(...letterMatches)>=2&&Math.max(...letterMatches)<=10)return Math.max(...letterMatches);
+
+  const bracketLabels=[...new Set([...s.matchAll(/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*{1,2})?(?:[①②③④⑤⑥⑦⑧⑨⑩]|\d{1,2}[.、)）])\s*(?:\*{1,2})?\s*[\[【〔]([^\]】〕]+)[\]】〕]/g)]
+    .map(m=>m[1].trim()).filter(x=>x&&!isHeaderLine(`[${x}]`)))];
+  if(bracketLabels.length>=2)return bracketLabels.length;
+
+  return 6;
 }
 function parseGenerated(text){
   const cleaned=cleanGeneratedText(text);
   const lines=cleaned.split(/\n+/).map(x=>x.trim()).filter(Boolean);
+  const limit=Math.max(2,getExpectedCount(getTemplate())||6);
+
   const result=[];
   let current="";
   for(const line of lines){
     if(isHeaderLine(line))continue;
-    if(OPTION_START_RE.test(line)){
+    if(isBracketOptionLine(line)){
       if(current)result.push(current);
       current=line;
     }else if(current){
       if(/^(?:---|===|\*{3,})$/.test(line))continue;
       current+=" "+line;
-    }else if(/^[\[【][^\]】]+[\]】]\s*\S+/.test(line)){
-      current=line;
     }
   }
   if(current)result.push(current);
-  return result.map(normalizeOption).filter(x=>x.content).slice(0,getExpectedCount(getTemplate()));
+  const parsedBracketed=result.map(normalizeOption).filter(x=>x.content&&x.content!=="()");
+  if(parsedBracketed.length)return parsedBracketed.slice(0,limit);
+
+  const plainResult=[];
+  let plainCur="";
+  for(const line of lines){
+    if(isHeaderLine(line))continue;
+    if(PLAIN_OPTION_START_RE.test(line)){
+      if(plainCur)plainResult.push(plainCur);
+      plainCur=line;
+    }else if(plainCur){
+      if(/^(?:---|===|\*{3,})$/.test(line))continue;
+      plainCur+=" "+line;
+    }
+  }
+  if(plainCur)plainResult.push(plainCur);
+  return plainResult.map(normalizeOption).filter(x=>x.content&&x.content!=="()").slice(0,limit);
+}
+
+/* ==================== 新功能 1：智能生成提示词模板 ==================== */
+function detectRequestedOptionCount(topic){
+  const s=String(topic||"");
+  const m=s.match(/([2-9]|10|[两二三四五六七八九十])\s*[个条项种]\s*(?:剧情)?(?:选项|分支|提案|方向)?/);
+  if(m){
+    const n=parseCnOrDigitCount(m[1]);
+    if(n)return n;
+  }
+  return 6;
+}
+
+function buildSmartTemplateMetaPrompt(topic){
+  const cleanTopic=String(topic||"").trim();
+  const count=detectRequestedOptionCount(cleanTopic);
+  const countCircles=Array.from({length:count},(_,i)=>CIRCLED_NUMS[i]||`${i+1}.`);
+  const asksUserFirst=/(?:第一人称|替我|替用户|主角行动|玩家行动|{{user}}行动|我能做什么)/.test(cleanTopic);
+  const userBoundaryHint=asksUserFirst
+    ? "用户希望从玩家/主角视角提供可直接采取的行动或回应方向，请在规则中明确选项围绕主角可执行的行动展开，但不要提前写死行动结果与他人的最终反应。"
+    : "在规则中明确：涉及用户角色（{{user}}）时，不得擅自替用户角色决定行动、对白、内心或态度，应通过其他人物的行动、外部事件或等待回应的局面来提供可能性。";
+
+  return `你是一位资深的角色扮演与互动叙事提示词设计师。用户希望为酒馆（SillyTavern）「剧情选项生成器」插件定制一套**可长期复用**的剧情选项生成提示词模板。
+
+用户的核心需求 / 风格类型：
+「${cleanTopic}」
+
+请你根据用户的这一需求，量身设计一套结构严谨、分类鲜明、可直接投入使用的剧情选项提示词模板（共 ${count} 个选项分类）。
+
+设计要求：
+1. **分类高度贴合主题**：设计 ${count} 个互不重叠、极具该题材/风格特色的选项分类标签（每个标签建议 2～4 个字，如 [暗中搜证]、[言语试探]、[醋意暗涌] 等，切勿照抄通用模板，必须紧扣「${cleanTopic}」定制）。每个分类后用 1～2 句话具体说明该分类的切入角度与构思重点。
+2. **生成规则完善实用**：列出 6～10 条清晰的生成规则，涵盖：单条字数要求（若用户未指定字数，默认控制在 150～200 字以内）、明确写出行动主体姓名、只写行动切入点与动机而不提前剧透结果、严守人设与世界观不 OOC、各选项核心行动不得重复，以及：${userBoundaryHint}
+3. **插件兼容的输出格式（极其重要）**：模板末尾必须包含「输出格式」段落，要求 AI 严格按“编号 + [类型] + 具体提案”逐条输出，编号依次使用 ${countCircles.join("、")}，以便插件自动解析。
+4. **纯净输出**：请直接以 \`[剧情选项]\` 作为第一行开始输出完整提示词模板正文，不要输出任何寒暄、解释、前言、总结或 Markdown 代码块围栏（不要加 \`\`\`）。
+
+参考结构骨架（仅参考结构，内容请完全围绕「${cleanTopic}」重新创作）：
+[剧情选项]
+${countCircles.map((c,i)=>`${c}[定制分类${i+1}] 该分类的具体构思指引……`).join("\n")}
+
+生成规则：
+1. ……
+2. ……
+
+输出格式：严格按照以下格式输出${count}条提案：
+${countCircles.map((c,i)=>`${c}[定制分类${i+1}] 具体剧情提案`).join("\n")}`;
+}
+
+function cleanSmartTemplateOutput(raw){
+  let t=String(raw||"").replace(/\r/g,"");
+  t=t.replace(/<think>[\s\S]*?<\/think>/gi,"").replace(/<thinking>[\s\S]*?<\/thinking>/gi,"");
+  t=t.replace(/^```[a-zA-Z0-9_-]*\s*/,"").replace(/\s*```$/,"").trim();
+  const headerIdx=t.search(/[\[【]\s*剧情选项\s*[\]】]/);
+  if(headerIdx>0&&headerIdx<260)t=t.slice(headerIdx).trim();
+  return t;
+}
+
+async function generateSmartTemplate(){
+  if(generatingTemplate)return;
+  const topicInput=document.querySelector("#scg-tpl-topic");
+  const ta=document.querySelector("#scg-template");
+  let topic=(topicInput?.value||"").trim();
+
+  // 兼容用户在未保存自定义模板时，直接在大文本框里输入一句简短类型描述并点击“生成提示词”的习惯；
+  // 若大文本框内容等于已保存的自定义模板，则绝不误当成主题词覆盖。
+  if(!topic&&ta){
+    const rawTa=ta.value.trim();
+    const savedTa=(storageGet(STORAGE.template)||"").trim();
+    const looksLikeShortTopic=rawTa.length>0&&rawTa!==savedTa&&rawTa.length<=160&&![...rawTa.matchAll(new RegExp(NUMBERED_BRACKET_OPTION_RE.source,"gim"))].slice(1).length&&!/生成规则|输出格式|<options|<branches/i.test(rawTa);
+    if(looksLikeShortTopic){
+      topic=rawTa;
+      if(topicInput)topicInput.value=topic;
+    }
+  }
+
+  if(!topic){
+    showToast("请先输入想要的提示词类型（如：悬疑探案、恋爱拉扯、日常慢热）",3200);
+    topicInput?.focus();
+    return;
+  }
+
+  lastTplTopic=topic;
+  generatingTemplate=true;
+  lastTplGenStatus=`正在为你构思「${topic}」专属提示词模板，请稍候…`;
+
+  const syncTplGenUi=()=>{
+    const btn=document.querySelector("#scg-gen-template");
+    const st=document.querySelector("#scg-tpl-gen-status");
+    const src=document.querySelector("#scg-tpl-source-text");
+    if(btn){
+      btn.disabled=generatingTemplate;
+      btn.innerHTML=generatingTemplate
+        ?`<i class="fa-solid fa-arrows-rotate fa-spin"></i><span>生成中…</span>`
+        :`<i class="fa-solid fa-wand-magic-sparkles"></i><span>生成提示词</span>`;
+    }
+    if(st){
+      st.hidden=!lastTplGenStatus;
+      st.textContent=lastTplGenStatus;
+    }
+    if(src)src.textContent=formatTemplateSourceLabel();
+    refreshScrollContainer();
+    requestAnimationFrame(refreshScrollContainer);
+  };
+  syncTplGenUi();
+
+  try{
+    const ctx=getContextSafe();
+    const metaPrompt=buildSmartTemplateMetaPrompt(topic);
+    const raw=getApiMode()==="secondary"?await generateViaSecondary(ctx,metaPrompt):await generateViaMain(ctx,metaPrompt);
+    const cleaned=cleanSmartTemplateOutput(raw);
+    if(!cleaned||cleaned.length<40)throw new Error("模型返回的模板内容为空或过短");
+    const shortLabel=topic.length>16?topic.slice(0,16)+"…":topic;
+    setTemplate(cleaned,{source:"ai",label:shortLabel});
+    lastTplGenStatus=`已智能生成并保存「${shortLabel}」提示词模板，可直接在下方微调或直接使用。`;
+    const liveTa=document.querySelector("#scg-template");
+    if(liveTa)liveTa.value=cleaned;
+    showToast(`提示词模板已生成并应用`);
+  }catch(e){
+    lastTplGenStatus="生成提示词失败："+(e?.message||e);
+    showToast("智能生成提示词失败",4000);
+  }finally{
+    generatingTemplate=false;
+    syncTplGenUi();
+  }
+}
+
+/* ==================== 新功能 2：读取当前预设中的剧情选项条目 ==================== */
+const PRESET_PROHIB_RE=/(?:严禁|禁止|不要|不得|切勿|无需|不许|不必)[^\n。；]{0,20}(?:输出|生成|提供|附带|添加|列出|给出)[^\n。；]{0,16}(?:剧情选项|行动选项|分支选项|选项|ABCD|分支)/i;
+const PRESET_DEDICATED_TITLE_RE=/(?:剧情|行动|故事|分支|互动|文末|末尾|结尾|后续|事件|抉择|可选|重roll|reroll)\s*(?:选项|分支|提案|点单笺?)|(?:选项|分支)\s*[0-9一二三四五六七八九十]*|(?:选项|分支)\s*(?:生成|模块|组件|系统|栏|列表|提示|规则|要求|格式)|点单笺|下一杯|命运琥珀|^(?:[\s\W_0-9]*)(?:选项|剧情选项|行动选项|分支选项|剧情分支|行动分支|story\s*choices?|story\s*options?|action\s*choices?|action\s*options?|plot\s*options?|plot\s*choices?|choices?|options?)(?:[\s\W_0-9()（）【】\[\]—\-]*)$/i;
+const PRESET_BUNDLED_TITLE_RE=/状态栏|面板|好感|衣着|小剧场|记忆|摘要|总结|正文|全局|流程|骨架|总控|编排|顺序|格式|规范|status/i;
+const PRESET_CHOICE_VAR_NAME_RE=/^(?:[\s\W_0-9]*)(?:(?:剧情|行动|故事|分支|互动|文末|末尾|结尾|后续|抉择)?(?:选项|分支|提案|点单笺?)|下一杯|options?|choices?|branches|story_?options?|action_?options?|plot_?options?)(?:[\s\W_0-9]*)$/i;
+const PRESET_PROSE_DIRECTION_RE=/剧情走向|故事走向|叙事走向|感情走向|发展走向|剧情节奏|叙事节奏|推进节奏|感情线|事业.*线|成长线|主线|支线|文风|文笔|笔触|修辞|描写|人设|世界观|叙事视角|第一人称|第二人称|第三人称|字数|篇幅|防抢话|防神转折/i;
+
+function parseStSetVarMacros(raw){
+  const text=String(raw||"");
+  const list=[];
+  let i=0;
+  const n=text.length;
+  while(i<n){
+    const idx=text.indexOf("{{",i);
+    if(idx<0)break;
+    const headMatch=text.slice(idx).match(/^\{\{\s*(set(?:global)?var|add(?:global)?var)\s*::\s*([^:}]+?)\s*::/i);
+    if(!headMatch){
+      i=idx+2;
+      continue;
+    }
+    const macroType=headMatch[1].toLowerCase();
+    const varName=headMatch[2].trim();
+    const valStart=idx+headMatch[0].length;
+    let depth=1;
+    let j=valStart;
+    while(j<n-1&&depth>0){
+      const two=text.slice(j,j+2);
+      if(two==="{{"){
+        depth++;
+        j+=2;
+      }else if(two==="}}"){
+        depth--;
+        if(depth===0)break;
+        j+=2;
+      }else{
+        j++;
+      }
+    }
+    if(depth===0){
+      list.push({
+        type:macroType,
+        varName,
+        value:text.slice(valStart,j),
+        start:idx,
+        end:j+2
+      });
+      i=j+2;
+    }else{
+      i=valStart;
+    }
+  }
+  return list;
+}
+
+function extractTextOutsideSetVars(raw,setVars){
+  if(!setVars.length)return String(raw||"");
+  const pieces=[];
+  let last=0;
+  for(const sv of setVars){
+    pieces.push(raw.slice(last,sv.start));
+    last=sv.end;
+  }
+  pieces.push(raw.slice(last));
+  return pieces.join("");
+}
+
+function stripEjsAndSimpleMacros(raw){
+  let s=String(raw||"").replace(/\r/g,"");
+  s=s.replace(/\{\{\/\/[\s\S]*?\}\}/g,"");
+  s=s.replace(/\{\{(?:inc|dec|flush)(?:global)?var::[^}]*\}\}/gi,"");
+  s=s.replace(/\{\{trim\}\}/gi,"");
+  if(s.includes("<%")&&s.includes("%>")){
+    const parts=s.split(/<%[-_=]?\s*\}?\s*else(?:\s+if\s*\([^)]*\))?\s*\{?\s*[-_]?%>/);
+    if(parts.length>1){
+      const kept=[];
+      for(const p of parts){
+        const pc=p.replace(/<%[\s\S]*?%>/g,"").trim();
+        if(!pc)continue;
+        const isProhib=PRESET_PROHIB_RE.test(pc)&&pc.length<140;
+        if(!isProhib)kept.push(pc);
+      }
+      if(kept.length)s=kept.join("\n");
+    }
+    s=s.replace(/<%[\s\S]*?%>/g,"");
+  }
+  return s.replace(/\n[ \t]*\n(?:[ \t]*\n)+/g,"\n\n").trim();
+}
+
+function cleanPresetEjsAndMacros(raw){
+  let s=String(raw||"").replace(/\r/g,"");
+  s=s.replace(/\{\{\/\/[\s\S]*?\}\}/g,"");
+  const setVars=parseStSetVarMacros(s);
+  if(setVars.length){
+    const outside=stripEjsAndSimpleMacros(extractTextOutsideSetVars(s,setVars));
+    // 关键区分：
+    // 情况 A（魔法小狗类预设）：setvar 只是顶部一句简短指针（如 {{setvar::剧情选项::根据<命运琥珀>生成...}}），真正的 500 字规则全写在 setvar 外面！此时直接丢弃顶部的短指针宏，完整保留外部正文。
+    // 情况 B（拉刻西斯类预设）：外部为空（或只有 {{trim}}），真正的 700 字规则全部包在 setvar 的 value 里面！此时解包提取 setvar 内部的多行正文。
+    const pieces=[];
+    let last=0;
+    for(const sv of setVars){
+      pieces.push(s.slice(last,sv.start));
+      const val=stripEjsAndSimpleMacros(sv.value);
+      const isShortPointerOrFlag=outside.length>=80&&val.length<120&&val.split("\n").length<=2;
+      if(!isShortPointerOrFlag&&(val.length>24||val.includes("\n"))){
+        pieces.push("\n"+val+"\n");
+      }
+      last=sv.end;
+    }
+    pieces.push(s.slice(last));
+    s=pieces.join("");
+  }
+  return stripEjsAndSimpleMacros(s);
+}
+
+function extractPresetChoiceSubBlock(text){
+  const xmlMatch=text.match(/(<(?:options|choices|story_options|action_options|plot_options|branches|剧情选项|行动选项)\b[^>]*>[\s\S]*?<\/(?:options|choices|story_options|action_options|plot_options|branches|剧情选项|行动选项)>)/i);
+  if(xmlMatch){
+    let block=xmlMatch[1].trim();
+    const before=text.slice(0,xmlMatch.index).trimEnd();
+    const after=text.slice(xmlMatch.index+xmlMatch[0].length).trim();
+    const lastPara=before?before.split(/\n\s*\n/).pop().trim():"";
+    if(lastPara&&lastPara.length<360&&/选项|分支|提案|点单|下一杯|规则|格式|choice|option/i.test(lastPara)&&!/<status|状态栏|好感度/i.test(lastPara)){
+      block=lastPara+"\n\n"+block;
+    }
+    if(after&&/^(?:生成)?规则\s*[:：]/.test(after)&&!/<(?:status|状态|summary|小剧场)\b/i.test(after)){
+      const ruleSection=after.split(/\n\s*\n(?=\[|<)/)[0].trim();
+      if(ruleSection&&ruleSection.length<1200)block=block+"\n"+ruleSection;
+    }
+    return block;
+  }
+  const mdMatch=text.match(/(?:^|\n)(#{1,4}\s*[^\n]*(?:剧情选项|行动选项|分支选项|末尾选项|后续选项|互动选项|故事选项|行动建议|剧情分支|选项格式|选项要求)[^\n]*\n[\s\S]*?)(?=\n#{1,4}\s+[^\n]*|\n<(?:status|状态|thinking|cot|summary|theatre|小剧场)\b|$)/i);
+  if(mdMatch&&mdMatch[1].trim().length>=25)return mdMatch[1].trim();
+
+  const brMatch=text.match(/(?:^|\n)([\[【《]\s*(?:剧情选项|行动选项|分支选项|末尾选项|后续选项|互动选项|选项模块|剧情分支|下一杯规则)\s*[\]】》][\s\S]*?)(?=\n[\[【《]\s*(?:状态|角色状态|好感|记忆|摘要|小剧场|思维链|正文|系统)\s*[\]】》]|\n<(?:status|状态|summary|小剧场)\b|$)/i);
+  if(brMatch&&brMatch[1].trim().length>=25)return brMatch[1].trim();
+
+  return null;
+}
+
+function isPureLayoutSkeleton(rawContent,cleaned){
+  const raw=String(rawContent||"");
+  const getVars=[...raw.matchAll(/\{\{\s*get(?:global)?var\s*::\s*([^}]+?)\s*\}\}/gi)];
+  const strippedNoGetVar=cleaned
+    .replace(/\{\{\s*get(?:global)?var\s*::[^}]*\}\}/gi,"")
+    .replace(/<\/?[a-zA-Z0-9_-]+>/g,"")
+    .replace(/\.\.\./g,"")
+    .trim();
+  if(getVars.length>=4){
+    const hasOwnOptionItems=/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*{1,2})?(?:[①②③④⑤⑥⑦⑧⑨⑩]|[\[【〔]O\d+[\]】〕]|[A-H][.、)）]\s*\S|选项[一二三四五六1-6])/.test(strippedNoGetVar);
+    const hasOwnOptionXml=/<(?:options|choices|story_options|action_options|plot_options|branches|剧情选项|行动选项)\b/i.test(raw);
+    if(!hasOwnOptionItems&&!hasOwnOptionXml)return true;
+  }
+  return false;
+}
+
+function evaluateCandidateBody(name,cleaned,meta){
+  if(!cleaned||cleaned.length<16)return null;
+  if(/思维链|\bcot\b|thinking|破限|jailbreak/i.test(name)&&!/选项|分支|点单|下一杯|choice|option/i.test(name))return null;
+  if(/(?:禁止|关闭|禁用|取消|不输出)\s*(?:剧情|文末|末尾|行动)?(?:选项|分支)/i.test(name))return null;
+  if(/<thinking>/i.test(cleaned)&&/(?:挑选|选出|选择)[^\n。]{0,12}(?:一个|一条|最佳)[^\n。]{0,15}(?:写入正文|展开)/.test(cleaned))return null;
+
+  const textForMatch=cleaned.replace(/\{\{\s*get(?:global)?var\s*::[^}]*\}\}/gi,"");
+  const isProseDirection=PRESET_PROSE_DIRECTION_RE.test(name)||(meta.varName&&PRESET_PROSE_DIRECTION_RE.test(meta.varName));
+
+  // 选项列表结构特征（新增支持 〔O1〕..〔O4〕 龟甲括号格式）
+  const xmlTag=/<(?:options|choices|story_options|action_options|plot_options|branches|剧情选项|行动选项)\b/i.test(textForMatch);
+  const bracketItems=(textForMatch.match(/(?:^|\n)\s*(?:[-*•]\s*)?(?:[①②③④⑤⑥⑦⑧⑨⑩]|[A-J][.、)）]|\d{1,2}[.、)）])?\s*(?:\*{1,2})?\s*[\[【〔][^\]】〕]{1,14}[\]】〕]\s*\S/g)||[]).length>=2;
+  const oCodeItems=(textForMatch.match(/[\[【〔]\s*O\d+\s*[\]】〕]/gi)||[]).length>=2;
+  const circledItems=(textForMatch.match(/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*{1,2})?[①②③④⑤⑥⑦⑧⑨⑩]\s*\S/g)||[]).length>=2;
+  const letterOrNamedItems=(textForMatch.match(/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*{1,2})?(?:[A-H][.、)）]\s*\S|选项\s*[一二三四五六1-6A-F]\s*[:：.、)）])/g)||[]).length>=2;
+  const hasOptionListStructure=xmlTag||bracketItems||oCodeItems||circledItems||letterOrNamedItems;
+
+  const hasPostProseGenInstruction=
+    /(?:正文|回复|故事|章节|叙事|输出)(?:的)?(?:结束|之后|最?末尾|最?结尾|最后|完毕|后)[^\n。；]{0,24}(?:给出|输出|生成|提供|列出|附带|附上)[^\n。；]{0,22}(?:选项|分支|提案|点单笺|行动)/i.test(textForMatch)
+    ||/(?:给出|输出|生成|提供|列出|附带|附上)\s*(?:[2-9]|10|[两二三四五六七八九十])\s*[个条项种张份][^\n。；]{0,18}(?:剧情选项|行动选项|剧情走向选项|分支选项|剧情分支|行动分支|行动提案|剧情提案|下一步[^\n，。]{0,8}选项|点单笺|可供[^\n，。]{0,8}选择)/i.test(textForMatch)
+    ||/供\s*(?:\{\{user\}\}|<user>|玩家|用户|读者|夜客|你)\s*(?:选择|抉择|挑|点单|参考)/i.test(textForMatch);
+
+  if(PRESET_PROHIB_RE.test(textForMatch)&&!hasOptionListStructure)return null;
+
+  if(!hasOptionListStructure&&!hasPostProseGenInstruction)return null;
+
+  if(isProseDirection&&!(xmlTag||bracketItems||oCodeItems||hasPostProseGenInstruction))return null;
+
+  const titleDedicated=!isProseDirection&&PRESET_DEDICATED_TITLE_RE.test(name);
+  const titleHasOption=!isProseDirection&&/选项|分支|提案|点单|下一杯|choices?|options?|branches/i.test(name);
+  const varDedicated=!isProseDirection&&Boolean(meta.varName&&PRESET_CHOICE_VAR_NAME_RE.test(meta.varName));
+  const choiceKw=/剧情选项|行动选项|剧情走向选项|分支选项|末尾选项|文末选项|结尾选项|后续选项|互动选项|故事选项|剧情分支|行动分支|行动提案|剧情提案|下一步行动|点单笺|下一杯规则|命运琥珀|story\s*options?|story\s*choices?|plot\s*options?|action\s*choices?/i.test(textForMatch);
+  const hasUnrelated=(!varDedicated&&!titleDedicated&&PRESET_BUNDLED_TITLE_RE.test(name))||/<status>|好感度\s*[:：]|衣着\s*[:：]|当前地点\s*[:：]/i.test(textForMatch);
+
+  let score=0;
+  if(varDedicated)score+=85;
+  if(titleDedicated)score+=60;
+  else if(titleHasOption)score+=25;
+  if(choiceKw)score+=25;
+  if(xmlTag)score+=40;
+  if(bracketItems||oCodeItems)score+=40;
+  else if(circledItems||letterOrNamedItems)score+=30;
+  if(hasPostProseGenInstruction)score+=35;
+
+  if(textForMatch.length<35&&!(hasOptionListStructure||hasPostProseGenInstruction))return null;
+  if(score<55)return null;
+
+  let extractedContent=cleaned.replace(/\{\{\s*get(?:global)?var\s*::[^}]*\}\}/gi,"").trim();
+  // 注意：只在确实混杂了状态栏/好感度等其他模块，或条目名并非专门选项模块且超长时才截子块；
+  // 绝不把魔法小狗这类专门选项条目外层的“生成法则”误截掉！
+  let isSubBlock=Boolean(meta.fromSetVar&&meta.totalSetVars>1);
+  if(hasUnrelated||(!titleDedicated&&!varDedicated&&extractedContent.length>1400)){
+    const sub=extractPresetChoiceSubBlock(extractedContent);
+    if(sub&&sub.length>=60){
+      extractedContent=sub;
+      isSubBlock=true;
+    }else if(!titleDedicated&&!varDedicated&&extractedContent.length>1800){
+      return null;
+    }
+  }
+
+  if(meta.inOrder)score+=18;
+  if(meta.enabled)score+=22;
+  if(!isSubBlock&&(titleDedicated||varDedicated))score+=15;
+
+  const displayName=meta.varName&&!name.includes(meta.varName)
+    ?`${name}（变量：${meta.varName}）`
+    :(name||meta.varName||"未命名预设条目");
+
+  return {
+    id:meta.id,
+    name:displayName,
+    enabled:Boolean(meta.enabled),
+    inOrder:Boolean(meta.inOrder),
+    isSubBlock,
+    score,
+    content:extractedContent
+  };
+}
+
+function analyzePresetEntryForChoices(entry){
+  if(!entry||entry.marker)return [];
+  const raw=String(entry.content||"");
+  const entryName=String(entry.name||entry.identifier||"").trim();
+  const baseId=String(entry.identifier||entryName);
+  const results=[];
+
+  const setVars=parseStSetVarMacros(raw);
+  const outsideRaw=extractTextOutsideSetVars(raw,setVars);
+  const outsideCleaned=stripEjsAndSimpleMacros(outsideRaw);
+
+  // 核心分支判断：
+  // 1) 如果 setvar 外部本身就写有完整的规则正文（如《魔法小狗的梦境》：顶部一句短 setvar 指针 + 下方 500 字 # <命运琥珀> 完整规则），
+  //    应当直接把整个条目（自动剥离顶部短指针宏后）作为完整候选评估！这样既不会把 500 字规则丢掉只剩一句指针，也不会因为两个条目的短指针文字一样而在去重时把第 2 个条目吞掉！
+  if(setVars.length&&outsideCleaned.length>=80){
+    const fullCleaned=cleanPresetEjsAndMacros(raw);
+    if(!isPureLayoutSkeleton(raw,fullCleaned)){
+      const choiceVar=setVars.find(sv=>PRESET_CHOICE_VAR_NAME_RE.test(sv.varName));
+      const cand=evaluateCandidateBody(entryName,fullCleaned,{
+        id:baseId,
+        varName:choiceVar?choiceVar.varName:"",
+        fromSetVar:false,
+        totalSetVars:0,
+        inOrder:entry.inOrder,
+        enabled:entry.enabled
+      });
+      if(cand)return [cand];
+    }
+  }
+
+  // 2) 如果外部没有大段正文，说明真正的提示词包在 {{setvar::行动选项::...}} 内部（如《拉刻西斯》或多变量打包条目），逐个解包 setvar 评估
+  if(setVars.length){
+    for(let idx=0;idx<setVars.length;idx++){
+      const sv=setVars[idx];
+      const innerCleaned=cleanPresetEjsAndMacros(sv.value);
+      if(innerCleaned.length<30)continue;
+      const cand=evaluateCandidateBody(entryName,innerCleaned,{
+        id:`${baseId}::var::${sv.varName||idx}`,
+        varName:sv.varName,
+        fromSetVar:true,
+        totalSetVars:setVars.length,
+        inOrder:entry.inOrder,
+        enabled:entry.enabled
+      });
+      if(cand)results.push(cand);
+    }
+    if(results.length)return results;
+  }
+
+  // 3) 常规无 setvar 预设条目评估（先排除纯排版调度骨架）
+  const cleaned=cleanPresetEjsAndMacros(raw);
+  if(isPureLayoutSkeleton(raw,cleaned))return [];
+
+  const cand=evaluateCandidateBody(entryName,cleaned,{
+    id:baseId,
+    varName:"",
+    fromSetVar:false,
+    totalSetVars:0,
+    inOrder:entry.inOrder,
+    enabled:entry.enabled
+  });
+  if(cand)results.push(cand);
+  return results;
+}
+
+async function collectActivePresetData(){
+  const ctx=getContextSafe();
+  let presetName="";
+  let oai=ctx?.chatCompletionSettings||window.oai_settings||null;
+
+  try{
+    const pm=ctx?.getPresetManager?.("openai")||ctx?.getPresetManager?.();
+    const selName=pm?.getSelectedPresetName?.();
+    if(selName)presetName=String(selName).trim();
+    if((!oai||!Array.isArray(oai.prompts)||!oai.prompts.length)&&pm){
+      const pObj=selName?pm.getCompletionPresetByName?.(selName):pm.getSelectedPreset?.();
+      if(pObj&&Array.isArray(pObj.prompts))oai=pObj;
+    }
+  }catch(e){}
+
+  if(!presetName){
+    const domSel=document.querySelector("#settings_preset_openai option:checked");
+    if(domSel?.textContent)presetName=domSel.textContent.trim();
+    else if(typeof oai?.preset_settings_openai==="string")presetName=oai.preset_settings_openai.trim();
+  }
+
+  if(!oai||!Array.isArray(oai.prompts)||!oai.prompts.length){
+    try{
+      const mod=await import("/scripts/openai.js");
+      if(mod?.oai_settings&&Array.isArray(mod.oai_settings.prompts)){
+        oai=mod.oai_settings;
+        if(!presetName&&typeof oai.preset_settings_openai==="string")presetName=oai.preset_settings_openai.trim();
+      }
+    }catch(e){}
+  }
+
+  const rawEntries=[];
+  if(oai&&Array.isArray(oai.prompts)&&oai.prompts.length){
+    const validIds=new Set(oai.prompts.map(p=>String(p?.identifier||p?.name||"")).filter(Boolean));
+    const orderMap=new Map();
+    // 1. 先从当前预设内存对象的 prompt_order 读取基准顺序与启用状态（优先全局 100001，防止误中预设内残留的旧角色测试小桶）
+    if(Array.isArray(oai.prompt_order)){
+      let bucket=oai.prompt_order.find(x=>Number(x?.character_id)===100001&&Array.isArray(x?.order)&&x.order.length);
+      if(!bucket)bucket=oai.prompt_order.find(x=>Number(x?.character_id)===100000&&Array.isArray(x?.order)&&x.order.length);
+      if(!bucket){
+        const charId=Number(ctx?.characterId);
+        if(Number.isFinite(charId))bucket=oai.prompt_order.find(x=>Number(x?.character_id)===charId&&Array.isArray(x?.order)&&x.order.length);
+      }
+      if(!bucket){
+        bucket=[...oai.prompt_order].filter(x=>Array.isArray(x?.order)).sort((a,b)=>b.order.length-a.order.length)[0];
+      }
+      if(bucket?.order){
+        for(const item of bucket.order){
+          const id=String(item?.identifier||"");
+          if(id&&validIds.has(id))orderMap.set(id,{inOrder:true,enabled:Boolean(item.enabled)});
+        }
+      }
+    }
+    // 2. 仅当界面 DOM #prompt_manager_list 已渲染且确实属于当前预设时，用 DOM 上的实时开关状态覆盖
+    const domItems=[...document.querySelectorAll("#prompt_manager_list [data-pm-identifier]")];
+    if(domItems.length){
+      const matchedDom=domItems.filter(li=>validIds.has(String(li.getAttribute("data-pm-identifier")||"")));
+      if(matchedDom.length>=Math.min(3,validIds.size)&&matchedDom.length>=domItems.length*0.5){
+        matchedDom.forEach(li=>{
+          const id=String(li.getAttribute("data-pm-identifier")||"");
+          const disabled=li.classList.contains("completion_prompt_manager_prompt_disabled")
+            ||(Boolean(li.querySelector(".fa-toggle-off"))&&!li.querySelector(".fa-toggle-on"));
+          orderMap.set(id,{inOrder:true,enabled:!disabled});
+        });
+      }
+    }
+
+    for(const p of oai.prompts){
+      if(!p||p.marker)continue;
+      const id=String(p.identifier||p.name||"");
+      const meta=orderMap.get(id);
+      const inOrder=meta?true:(!orderMap.size);
+      const enabled=meta?meta.enabled:(orderMap.size?false:p.enabled!==false);
+      rawEntries.push({
+        identifier:id,
+        name:p.name||id,
+        content:p.content||"",
+        marker:Boolean(p.marker),
+        inOrder,
+        enabled
+      });
+    }
+  }
+
+  if(!rawEntries.length){
+    const inst=ctx?.powerUserSettings?.instruct||window.instruct_preset;
+    if(inst&&typeof inst==="object"){
+      if(!presetName&&inst.name)presetName=String(inst.name);
+      for(const [k,label] of [["system_prompt","Instruct 系统提示词"],["input_suffix","Instruct 输入后缀"],["last_output_sequence","Instruct 末尾序列"]]){
+        if(typeof inst[k]==="string"&&inst[k].trim()){
+          rawEntries.push({identifier:k,name:label,content:inst[k],marker:false,inOrder:true,enabled:true});
+        }
+      }
+    }
+  }
+
+  return {presetName,rawEntries};
+}
+
+async function extractChoicePromptFromCurrentPreset(){
+  const btn=document.querySelector("#scg-extract-preset");
+  if(btn)btn.disabled=true;
+  try{
+    const {presetName,rawEntries}=await collectActivePresetData();
+    if(!rawEntries.length){
+      lastPresetScan={
+        checked:true,
+        presetName,
+        candidates:[],
+        activeId:"",
+        message:"未能读取到当前预设条目（请确认酒馆已加载对话补全预设），已保留原有模板。"
+      };
+      showToast("未读取到当前预设条目",3400);
+      renderPresetScanResult();
+      return;
+    }
+
+    const candidates=rawEntries
+      .flatMap(analyzePresetEntryForChoices)
+      .filter(Boolean)
+      .sort((a,b)=>b.score-a.score);
+
+    const unique=[];
+    const seenContent=new Set();
+    for(const c of candidates){
+      const key=c.content.replace(/\s+/g," ");
+      if(seenContent.has(key))continue;
+      seenContent.add(key);
+      unique.push(c);
+    }
+
+    if(!unique.length){
+      lastPresetScan={
+        checked:true,
+        presetName,
+        candidates:[],
+        activeId:"",
+        message:`当前预设${presetName?`「${presetName}」`:""}中未提取到剧情选项相关条目（已保留原有模板不变）。`
+      };
+      showToast("当前预设中未提取到剧情选项条目",3500);
+      renderPresetScanResult();
+      return;
+    }
+
+    const best=unique[0];
+    applyExtractedPresetCandidate(best,presetName,unique,true);
+  }catch(e){
+    lastPresetScan={
+      checked:true,
+      presetName:"",
+      candidates:[],
+      activeId:"",
+      message:"读取预设失败："+(e?.message||e)
+    };
+    showToast("读取当前预设失败",3500);
+    renderPresetScanResult();
+  }finally{
+    if(btn)btn.disabled=false;
+  }
+}
+
+function applyExtractedPresetCandidate(cand,presetName,allCandidates,announceToast=true){
+  if(!cand)return;
+  setTemplate(cand.content,{source:"preset",label:cand.name});
+  const ta=document.querySelector("#scg-template");
+  if(ta)ta.value=cand.content;
+  const src=document.querySelector("#scg-tpl-source-text");
+  if(src)src.textContent=formatTemplateSourceLabel();
+
+  const extraNote=cand.isSubBlock?"（已自动解包提取选项模块）":(!cand.enabled?"（预设内当前未启用）":"");
+  const multiNote=allCandidates.length>1?` · 共检测到 ${allCandidates.length} 个相关条目，可点击下方标签切换`:"";
+  lastPresetScan={
+    checked:true,
+    presetName:presetName||"",
+    candidates:allCandidates,
+    activeId:cand.id,
+    message:`已提取预设${presetName?`「${presetName}」`:""}条目：「${cand.name}」${extraNote}${multiNote}`
+  };
+  renderPresetScanResult();
+  if(announceToast){
+    showToast(allCandidates.length>1
+      ?`已提取「${cand.name}」（共找到 ${allCandidates.length} 个相关条目）`
+      :`已提取当前预设条目：「${cand.name}」`,3600);
+  }
+}
+
+function renderPresetScanResult(){
+  const box=document.querySelector("#scg-preset-result");
+  if(!box)return;
+  if(!lastPresetScan.checked){
+    box.hidden=true;
+    box.innerHTML="";
+    return;
+  }
+  box.hidden=false;
+  const cands=lastPresetScan.candidates||[];
+  const chipsHtml=cands.length>1
+    ?`<div class="scg-preset-candidates">${cands.map((c,idx)=>`<button type="button" class="scg-preset-chip${c.id===lastPresetScan.activeId?" is-active":""}" data-cand-idx="${idx}"><span>${escapeHtml(c.name)}</span><small>${c.enabled?"已启用":"未启用"}</small></button>`).join("")}</div>`
+    :"";
+  box.innerHTML=`<div>${escapeHtml(lastPresetScan.message)}</div>${chipsHtml}`;
+  box.querySelectorAll(".scg-preset-chip").forEach(chip=>{
+    chip.onclick=()=>{
+      const idx=Number(chip.dataset.candIdx);
+      const picked=cands[idx];
+      if(picked)applyExtractedPresetCandidate(picked,lastPresetScan.presetName,cands,true);
+    };
+  });
+  refreshScrollContainer();
+  requestAnimationFrame(refreshScrollContainer);
 }
 
 function saveHistory(){
@@ -526,7 +1305,28 @@ function historyPage(){
   <div id="scg-history-list"></div></div>`;
 }
 function templatePage(){
-  return `<div class="scg-page"><div class="scg-page-head"><button class="scg-back" type="button">← 返回</button><b>提示词模板</b></div><textarea id="scg-template" spellcheck="false" placeholder="留空则使用插件内置默认模板；如需自定义，请在这里输入完整模板。"></textarea><div class="scg-row"><button id="scg-save-template" type="button">保存模板</button><button id="scg-default-template" type="button">恢复默认</button></div><div class="scg-note"><b>自定义模板格式</b><br>请让 AI 最终按“编号 + [类型] + 内容”逐项输出，例如：<br><code>[剧情选项]</code><br><code>①[类型A] {{第一类选项的生成要求}}</code><br><code>②[类型B] {{第二类选项的生成要求}}</code><br><code>③[类型C] {{第三类选项的生成要求}}</code><br><code>……</code><br><br><b>规则</b><br>• 可自行决定选项数量、类型名称和具体要求<br>• 可规定字数、叙述视角、行动主体、剧情限制等<br>• 可要求不同选项采用不同的行动方向<br>• 最终输出请保留编号和 <code>[类型]</code> 标签，否则插件可能无法识别</div></div>`;
+  const genBtnHtml=generatingTemplate
+    ?`<i class="fa-solid fa-arrows-rotate fa-spin"></i><span>生成中…</span>`
+    :`<i class="fa-solid fa-wand-magic-sparkles"></i><span>生成提示词</span>`;
+  return `<div class="scg-page"><div class="scg-page-head"><button class="scg-back" type="button">← 返回</button><b>提示词模板</b></div>
+  <div class="scg-tpl-tools">
+    <div class="scg-field" style="margin:0!important">
+      <span>智能生成提示词（输入想要的题材、风格或数量要求）</span>
+      <div class="scg-tpl-gen-row">
+        <input id="scg-tpl-topic" type="text" value="${escapeHtml(lastTplTopic)}" placeholder="如：恋爱暧昧拉扯、悬疑探案、日常慢热、4条主角行动…">
+        <button id="scg-gen-template" type="button" ${generatingTemplate?"disabled":""}>${genBtnHtml}</button>
+      </div>
+      <div id="scg-tpl-gen-status" class="scg-tpl-gen-status" ${lastTplGenStatus?"":"hidden"}>${escapeHtml(lastTplGenStatus)}</div>
+    </div>
+    <div class="scg-preset-box">
+      <button id="scg-extract-preset" type="button"><i class="fa-solid fa-file-import"></i><span>读取当前预设的剧情选项条目</span></button>
+      <div id="scg-preset-result" class="scg-preset-result" ${lastPresetScan.checked?"":"hidden"}></div>
+    </div>
+  </div>
+  <div class="scg-tpl-source"><span>当前生效：<strong id="scg-tpl-source-text">${escapeHtml(formatTemplateSourceLabel())}</strong></span></div>
+  <textarea id="scg-template" spellcheck="false" placeholder="留空则使用插件内置默认模板；也可通过上方智能生成、读取当前预设，或在此直接输入自定义模板。"></textarea>
+  <div class="scg-row" style="margin-top:7px"><button id="scg-save-template" type="button">保存模板</button><button id="scg-default-template" type="button">恢复默认</button></div>
+  <div class="scg-note"><b>说明</b><br>• <b>智能生成</b>与<b>读取预设</b>均相当于填入并保存一套自定义模板，不会覆盖内置默认模板；点击「恢复默认」可随时切回内置模板。<br>• 手动编写模板时，建议让 AI 按 <code>①[类型] 具体选项内容</code> 逐条输出，插件也兼容预设常见的 <code>1.</code> / <code>A.</code> / <code>&lt;options&gt;</code> 等格式。</div></div>`;
 }
 function basicPage(){
   const mode=getApiMode(),ps=getApiProfiles(),active=getActiveApi();
@@ -537,7 +1337,7 @@ function basicPage(){
     {key:"qr",label:"快捷栏"},
     {key:"float",label:"悬浮球"}
   ];
-  return `<div class="scg-page"><div class="scg-page-head"><button class="scg-back" type="button">← 返回</button><b>基本设置</b></div><div class="scg-section-title">剧情选项生成 API</div><label class="scg-field"><span>选择生成 API</span><select id="scg-api-mode-select"><option value="main" ${current==="main"?"selected":""}>SillyTavern 默认主 API</option>${ps.map((x,i)=>`<option value="secondary:${i}" ${current===`secondary:${i}`?"selected":""}>${escapeHtml(x.name||`副API ${i+1}`)}</option>`).join("")}</select></label><div class="scg-note">默认使用酒馆当前主 API。选择已保存的副 API 后，剧情选项生成会实际发送到该副 API。</div><div class="scg-field"><span>插件入口显示位置（可单选或多选，至少保留一项）</span><div class="scg-entry-checks" id="scg-entry-checks">${entriesMeta.map(it=>{const on=entryModes.includes(it.key);return `<button type="button" class="scg-entry-check${on?" is-on":""}" data-entry="${it.key}" aria-pressed="${on}"><span class="scg-entry-box">${on?"✓":""}</span><span class="scg-entry-label">${it.label}</span></button>`}).join("")}</div></div><div class="scg-note">快捷栏位于聊天输入框正上方；悬浮球可任意拖动，拖到屏幕左右边缘时会自动贴边吸附，停在其他位置则保持原位不吸附。</div><label class="scg-field"><span>默认读取剧情楼层数</span><select id="scg-read-floors">${[1,2,3,4,5,6,7,8,9,10,15,20,30,40,50,60,80,100].map(n=>`<option value="${n}" ${getReadFloors()===n?"selected":""}>${n} 层</option>`).join("")}</select></label><label class="scg-field"><span>历史记录保留条数</span><select id="scg-history-limit">${[5,10,20,50,100,200,500].map(n=>`<option value="${n}" ${getHistoryLimit()===n?"selected":""}>${n} 条</option>`).join("")}</select></label><label class="scg-field"><span>历史记录跨多少层自动清空</span><select id="scg-history-floor-gap">${[1,2,3,4,5,6,7,8,9,10,15,20,30,40,50,60,80,100].map(n=>`<option value="${n}" ${getHistoryFloorGap()===n?"selected":""}>${n} 层</option>`).join("")}</select></label><div class="scg-note">默认 10 层。当前生成剧情选项的楼层与上一条历史记录的楼层差距超过此数值时，会自动清空旧历史记录。</div></div>`;
+  return `<div class="scg-page"><div class="scg-page-head"><button class="scg-back" type="button">← 返回</button><b>基本设置</b></div><div class="scg-section-title">剧情选项生成 API</div><label class="scg-field"><span>选择生成 API</span><select id="scg-api-mode-select"><option value="main" ${current==="main"?"selected":""}>SillyTavern 默认主 API</option>${ps.map((x,i)=>`<option value="secondary:${i}" ${current===`secondary:${i}`?"selected":""}>${escapeHtml(x.name||`副API ${i+1}`)}</option>`).join("")}</select></label><div class="scg-note">默认使用酒馆当前主 API。选择已保存的副 API 后，剧情选项生成与智能提示词生成均会发送到该副 API。</div><div class="scg-field"><span>插件入口显示位置（可单选或多选，至少保留一项）</span><div class="scg-entry-checks" id="scg-entry-checks">${entriesMeta.map(it=>{const on=entryModes.includes(it.key);return `<button type="button" class="scg-entry-check${on?" is-on":""}" data-entry="${it.key}" aria-pressed="${on}"><span class="scg-entry-box">${on?"✓":""}</span><span class="scg-entry-label">${it.label}</span></button>`}).join("")}</div></div><div class="scg-note">快捷栏位于聊天输入框正上方；悬浮球可任意拖动，拖到屏幕左右边缘时会自动贴边吸附，停在其他位置则保持原位不吸附。</div><label class="scg-field"><span>默认读取剧情楼层数</span><select id="scg-read-floors">${[1,2,3,4,5,6,7,8,9,10,15,20,30,40,50,60,80,100].map(n=>`<option value="${n}" ${getReadFloors()===n?"selected":""}>${n} 层</option>`).join("")}</select></label><label class="scg-field"><span>历史记录保留条数</span><select id="scg-history-limit">${[5,10,20,50,100,200,500].map(n=>`<option value="${n}" ${getHistoryLimit()===n?"selected":""}>${n} 条</option>`).join("")}</select></label><label class="scg-field"><span>历史记录跨多少层自动清空</span><select id="scg-history-floor-gap">${[1,2,3,4,5,6,7,8,9,10,15,20,30,40,50,60,80,100].map(n=>`<option value="${n}" ${getHistoryFloorGap()===n?"selected":""}>${n} 层</option>`).join("")}</select></label><div class="scg-note">默认 10 层。当前生成剧情选项的楼层与上一条历史记录的楼层差距超过此数值时，会自动清空旧历史记录。</div></div>`;
 }
 function apiPage(draftProfiles){
   const ps=Array.isArray(draftProfiles)?draftProfiles:getApiProfiles();
@@ -656,16 +1456,44 @@ function bindPage(){
 
   if(currentPage==="template"){
     const ta=document.querySelector("#scg-template");
+    const topicInput=document.querySelector("#scg-tpl-topic");
+    const srcText=document.querySelector("#scg-tpl-source-text");
     const savedTemplate=storageGet(STORAGE.template);
     ta.value=savedTemplate||"";
+
+    if(topicInput){
+      topicInput.addEventListener("input",()=>{lastTplTopic=topicInput.value});
+      topicInput.addEventListener("keydown",e=>{
+        if(e.key==="Enter"){e.preventDefault();generateSmartTemplate()}
+      });
+    }
+    document.querySelector("#scg-gen-template")?.addEventListener("click",generateSmartTemplate);
+    document.querySelector("#scg-extract-preset")?.addEventListener("click",extractChoicePromptFromCurrentPreset);
+    if(lastPresetScan.checked)renderPresetScanResult();
+
     document.querySelector("#scg-save-template").onclick=()=>{
       const v=ta.value.trim();
-      if(v){setTemplate(ta.value);showToast("提示词模板已保存")}
-      else{storageRemove(STORAGE.template);showToast("已清除自定义模板，将使用内置默认模板")}
+      if(v){
+        const prevMeta=getTemplateMeta();
+        // 若用户未大改刚提取/生成的模板则保留来源标签，否则记为手动自定义模板
+        const keepMeta=(prevMeta.source==="preset"||prevMeta.source==="ai")&&storageGet(STORAGE.template)===ta.value;
+        setTemplate(ta.value,keepMeta?prevMeta:{source:"manual",label:""});
+        if(srcText)srcText.textContent=formatTemplateSourceLabel();
+        showToast("提示词模板已保存");
+      }else{
+        clearCustomTemplate();
+        lastPresetScan.activeId="";
+        if(srcText)srcText.textContent=formatTemplateSourceLabel();
+        renderPresetScanResult();
+        showToast("已清除自定义模板，将使用内置默认模板");
+      }
     };
     document.querySelector("#scg-default-template").onclick=()=>{
-      storageRemove(STORAGE.template);
+      clearCustomTemplate();
       ta.value="";
+      lastPresetScan.activeId="";
+      if(srcText)srcText.textContent=formatTemplateSourceLabel();
+      renderPresetScanResult();
       showToast("已恢复内置默认模板");
     };
   }
@@ -836,27 +1664,50 @@ function showToast(message,duration=4500){
 function extractExistingOptions(msgs){
   const found=[];
   for(const m of msgs||[]){
-    const text=String(m?.mes||"").replace(/<[^>]+>/g," ").replace(/\r/g,"");
+    const raw=String(m?.mes||"").replace(/\r/g,"");
+    const xmlBlocks=[...raw.matchAll(/<(?:options|choices|story_options|action_options|plot_options|branches)\b[^>]*>([\s\S]*?)<\/(?:options|choices|story_options|action_options|plot_options|branches)>/gi)];
+    for(const xb of xmlBlocks){
+      const inner=xb[1].replace(/<summary\b[^>]*>[\s\S]*?<\/summary>/gi,"\n").replace(/<\/?details\b[^>]*>/gi,"\n");
+      for(const line of inner.split(/\n+/).map(x=>x.trim()).filter(Boolean)){
+        if(OPTION_START_RE.test(line)||PLAIN_OPTION_START_RE.test(line))found.push(line);
+      }
+    }
+    const text=raw.replace(/<summary\b[^>]*>[\s\S]*?<\/summary>/gi," ").replace(/<[^>]+>/g," ");
     const lines=text.split(/\n+/).map(x=>x.trim()).filter(Boolean);
     let inBlock=false;
     for(const line of lines){
-      if(/^[\[【]\s*剧情选项\s*[\]】]/.test(line)){inBlock=true;continue}
-      if(inBlock&&OPTION_START_RE.test(line)){found.push(line);continue}
+      if(/^[\[【]\s*(?:剧情选项|行动选项|分支选项|下一杯)\s*[\]】]/.test(line)){inBlock=true;continue}
+      if(inBlock&&(OPTION_START_RE.test(line)||PLAIN_OPTION_START_RE.test(line))){found.push(line);continue}
       if(inBlock&&found.length&&/^(?:[\[【](?:状态|角色状态|摘要|系统|时间))/.test(line))inBlock=false;
     }
   }
   return [...new Set(found)].slice(-12);
 }
 
+function resolveTemplateMacros(tpl,ctx){
+  const userName=String(ctx?.name1||window.name1||"用户");
+  const charName=String(ctx?.name2||window.name2||"角色");
+  return String(tpl||"")
+    .replace(/\{\{\s*user\s*\}\}/gi,userName)
+    .replace(/\{\{\s*char\s*\}\}/gi,charName)
+    .replace(/<user>/gi,userName)
+    .replace(/<char>/gi,charName);
+}
+
 function generatePrompt(ctx){
-  const template=getTemplate();
+  const rawTemplate=getTemplate();
+  const template=resolveTemplateMacros(rawTemplate,ctx);
   const chat=Array.isArray(ctx?.chat)?ctx.chat:(Array.isArray(window.chat)?window.chat:[]);
   const msgs=chat.slice(-getReadFloors());
   const story=msgs.map((m,i)=>{
     const role=m?.is_user?"用户":(m?.name||m?.role||"角色");
     return `【第 ${Math.max(1,(chat.length-msgs.length)+i+1)} 层｜${role}】\n${m?.mes||""}`;
   }).join("\n\n");
-  const n=getExpectedCount(template);
+  const n=getExpectedCount(rawTemplate);
+  const hasOTagFormat=/[\[【〔]\s*O\d+\s*[\]】〕]/i.test(rawTemplate);
+  // 仅当模板中存在至少 2 行带编号/圆圈/字母前缀的 [类型] 选项定义行时才判定为方括号标签格式，避免被正文说明里的【注意事项】误触发
+  const hasBracketFormat=(rawTemplate.match(/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*{1,2})?(?:[①②③④⑤⑥⑦⑧⑨⑩]|[ⅠⅡⅢⅣⅤⅥⅦⅧ]|\d{1,2}[.、)）]|[A-J][.、)）])\s*(?:\*{1,2})?\s*[\[【][^\]】]{1,14}[\]】]/g)||[]).length>=2;
+  const hasLetterFormat=/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*{1,2})?[A-J][.、)）]\s*\S/.test(rawTemplate)||/A-F\s*的编号/.test(rawTemplate);
   const existing=extractExistingOptions(msgs);
   const angles=[
     "优先寻找当前剧情中尚未被利用的人际互动、环境细节或潜在线索，从不同切入口推动局势",
@@ -867,7 +1718,14 @@ function generatePrompt(ctx){
   ];
   const angle=angles[Math.floor(Math.random()*angles.length)];
   const exclusion=existing.length?`\n\n【已有剧情选项｜仅用于避重，禁止复用】\n以下是当前正文中已经由预设生成过的剧情选项。它们不是本次生成的答案，而是“已经看过的方案”。\n${existing.map((x,i)=>`${i+1}. ${x}`).join("\n")}\n\n避重要求：\n- 不得照搬上述任何选项，也不得只替换几个词后输出近似版本。\n- 每个新选项都必须改变“核心行动”或“剧情切入点”，与已有选项形成实质性的不同。\n- 如果已有选项已经覆盖某个明显的行动方向，本次生成应主动绕开该方向，寻找其他合理路径。\n- 即使选项类型相同，也必须提供不同的行动目标、对象、方式或切入点。\n- 只有在剧情逻辑确实只能如此时才允许接近已有方案；正常情况下宁可选择次优但合理的替代路径，也不要重复。`:"";
-  return `${template}\n\n【本插件的定位：独立重Roll / 备选选项】\n这是对正文中已经出现过的预设剧情选项进行“独立重Roll”，不是再次复述或润色原选项。你的任务是阅读当前正文后，主动寻找原选项没有覆盖的合理行动方向，生成一套真正可替代的备选方案。\n${angle}\n${exclusion}\n\n执行要求：严格按照上述模板中的选项类型生成 ${n} 个选项；保留每个选项的编号和 [类型] 标签，以便插件识别。不要添加解释、前言或结果。\n\n当前剧情：\n${story}`;
+  const formatExecHint=hasOTagFormat
+    ?`严格按照上述模板的生成法则与输出格式生成 ${n} 个具体选项（以 〔O1〕～〔O${n}〕 逐条开头，将示例中的空括号替换为真实的选项描述文本，不要留空）。`
+    :hasBracketFormat
+      ?`严格按照上述模板中的选项要求生成 ${n} 个选项；保留每个选项的编号和 [类型] 标签，以便插件识别。`
+      :hasLetterFormat
+        ?`严格遵循上述模板的规则与 A～${String.fromCharCode(64+Math.min(10,n))} 编号格式生成 ${n} 个选项（每条独占一行，如“A. 简短签名｜具体行动描述”），直接输出选项列表，以便插件逐条识别。`
+        :`严格遵循上述模板的内容方向与约束生成 ${n} 个选项；每条请统一按“①[简短类型] 具体选项内容”的格式逐行输出，以便插件识别。`;
+  return `${template}\n\n【本插件的定位：独立重Roll / 备选选项】\n当前楼层正文已经结束。本次任务不是续写故事正文，而是基于上述规则独立生成剧情选项列表（若正文中已有预设生成的选项，则进行差异化重Roll）。\n${angle}\n${exclusion}\n\n执行要求：${formatExecHint}严禁续写正文、状态栏或小剧场，不要添加解释、前言或行动结果。\n\n当前剧情：\n${story}`;
 }
 
 function apiBase(url){
@@ -881,19 +1739,48 @@ async function fetchApiModels(url,key){
   if(!r.ok)throw new Error(`HTTP ${r.status}`);
   return await r.json();
 }
+function extractMessageTextFromApiData(data){
+  const msg=data?.choices?.[0]?.message;
+  const mc=msg?.content;
+  if(typeof mc==="string"&&mc.trim())return mc;
+  if(Array.isArray(mc)){
+    const joined=mc.map(part=>{
+      if(typeof part==="string")return part;
+      if(part?.type==="thinking"||part?.type==="reasoning")return "";
+      return part?.text||part?.content||"";
+    }).join("");
+    if(joined.trim())return joined;
+  }
+  return data?.choices?.[0]?.text||"";
+}
 async function generateViaSecondary(ctx,prompt){
   const ps=getApiProfiles();
   if(!ps.length)throw new Error("尚未设置副 API，请先在设置 → 副 API 中添加");
   const p=ps[Math.min(getActiveApi(),ps.length-1)];
   if(!p.model)throw new Error(`副 API「${p.name||"未命名"}」尚未选择模型，请先拉取模型并选择`);
-  const r=await fetch(apiBase(p.url)+"/chat/completions",{
+  const endpoint=apiBase(p.url)+"/chat/completions";
+  const headers={"Content-Type":"application/json",...(p.key?{Authorization:`Bearer ${p.key}`}:{})};
+  let r=await fetch(endpoint,{
     method:"POST",
-    headers:{"Content-Type":"application/json",...(p.key?{Authorization:`Bearer ${p.key}`}:{})},
+    headers,
     body:JSON.stringify({model:p.model,messages:[{role:"user",content:prompt}],temperature:0.8})
   });
+  // 兼容部分推理模型（如 o1/o3/gpt-5 等）不支持自定义 temperature 参数返回 HTTP 400 的情况
+  if(r.status===400){
+    const errTxt=await r.text().catch(()=>"");
+    if(/temperature/i.test(errTxt)){
+      r=await fetch(endpoint,{
+        method:"POST",
+        headers,
+        body:JSON.stringify({model:p.model,messages:[{role:"user",content:prompt}]})
+      });
+    }else{
+      throw new Error(`副 API 请求失败：HTTP 400${errTxt?` (${errTxt.slice(0,80)})`:""}`);
+    }
+  }
   if(!r.ok)throw new Error(`副 API 请求失败：HTTP ${r.status}`);
   const data=await r.json();
-  return data?.choices?.[0]?.message?.content||data?.choices?.[0]?.text||"";
+  return extractMessageTextFromApiData(data);
 }
 async function generateViaMain(ctx,prompt){
   if(!ctx)throw new Error("未获取到酒馆上下文，请稍候重试");
@@ -942,30 +1829,63 @@ async function generateChoices(){
 }
 
 function resetInputBridgeAfterSend(){
-  const input=getInput();
+  const hadPluginSelection=selected.length>0;
+  const prevComposed=inputBridgeComposed;
+  const prevSelectedContents=selectedPluginContents();
   inputBridgeExternal="";
   inputBridgeComposed="";
   inputBridgeReady=false;
   selected=[];
   pluginAnchors.clear();
   pluginRanges=[];
-  if(input){
-    inputBridgeSyncing=true;
+  // 仅当本轮确实点选过插件选项时才在发送后清理残留的插件合成文本，
+  // 防止快捷回复（/send）后台发送消息时误清空用户在输入框里未发送的手写草稿！
+  if(hadPluginSelection){
     setTimeout(()=>{
       const current=getInput();
       if(current&&current.value){
-        const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")?.set;
-        if(setter)setter.call(current,"");else current.value="";
-        current.dispatchEvent(new Event("input",{bubbles:true}));
+        const curVal=String(current.value);
+        let nextVal="";
+        if(curVal!==prevComposed){
+          // 若用户在发送后瞬间或通过异步脚本留有非插件草稿，仅精准剥除本轮已发出的插件选项块
+          let s=curVal.replace(/\r/g,"");
+          for(const c of [...prevSelectedContents].sort((a,b)=>b.length-a.length)){
+            const idx=s.indexOf(c);
+            if(idx>=0)s=s.slice(0,idx)+s.slice(idx+c.length);
+          }
+          nextVal=normalizeInputSpacing(s);
+        }
+        if(nextVal!==curVal){
+          inputBridgeSyncing=true;
+          const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")?.set;
+          if(setter)setter.call(current,nextVal);else current.value=nextVal;
+          current.dispatchEvent(new Event("input",{bubbles:true}));
+          inputBridgeSyncing=false;
+        }
       }
-      inputBridgeSyncing=false;
       if(document.querySelector("#scg-overlay")&&currentPage==="main")renderChoices();
     },0);
+  }else if(document.querySelector("#scg-overlay")&&currentPage==="main"){
+    renderChoices();
   }
 }
 
 let boundEventSource=null;
+let presetSelectHooked=null;
+function hookPresetSelector(){
+  const sel=document.querySelector("#settings_preset_openai");
+  if(sel&&presetSelectHooked!==sel){
+    presetSelectHooked=sel;
+    sel.addEventListener("change",()=>{
+      // 用户在酒馆切换预设后，重置上一次预设扫描结果提示，避免显示旧预设名称混淆
+      lastPresetScan={checked:false,presetName:"",candidates:[],activeId:"",message:""};
+      if(document.querySelector("#scg-overlay")&&currentPage==="template")renderPresetScanResult();
+    });
+  }
+}
+
 function initSendCleanup(){
+  hookPresetSelector();
   try{
     const ctx=getContextSafe();
     const source=ctx?.eventSource;
@@ -987,6 +1907,12 @@ function initSendCleanup(){
         pluginRanges=[];
         if(document.querySelector("#scg-overlay"))renderPage();
         syncEntries();
+      });
+    }
+    if(types.OAI_PRESET_CHANGED_AFTER){
+      source.on(types.OAI_PRESET_CHANGED_AFTER,()=>{
+        lastPresetScan={checked:false,presetName:"",candidates:[],activeId:"",message:""};
+        if(document.querySelector("#scg-overlay")&&currentPage==="template")renderPresetScanResult();
       });
     }
     if(types.APP_READY){
@@ -1056,6 +1982,29 @@ function injectEntryCompatStyle(){
     #scg-float-ball.scg-ball-dragging{cursor:grabbing!important;transition:width .12s ease,border-radius .12s ease!important;opacity:1!important}
     #scg-float-ball[data-dock="left"]{left:0!important;right:auto!important;width:29px!important;height:34px!important;padding-right:2px!important;border-left:0!important;border-radius:0 999px 999px 0!important;opacity:.84}
     #scg-float-ball[data-dock="right"]{right:0!important;left:auto!important;width:29px!important;height:34px!important;padding-left:2px!important;border-right:0!important;border-radius:999px 0 0 999px!important;opacity:.84}
+    #scg-overlay #scg-panel .scg-tpl-tools{display:flex!important;flex-direction:column!important;gap:7px!important;margin:0 0 9px!important}
+    #scg-overlay #scg-panel .scg-tpl-gen-row{display:flex!important;align-items:stretch!important;gap:6px!important}
+    #scg-overlay #scg-panel .scg-tpl-gen-row input#scg-tpl-topic{flex:1 1 auto!important;min-width:0!important;width:auto!important}
+    #scg-overlay #scg-panel button#scg-gen-template{display:inline-flex!important;align-items:center!important;justify-content:center!important;gap:5px!important;flex:0 0 auto!important;width:auto!important;min-height:30px!important;height:30px!important;margin:0!important;padding:0 10px!important;border:0!important;border-radius:4px!important;background:var(--scg-accent)!important;color:#fff!important;font-size:10.5px!important;font-weight:600!important;white-space:nowrap!important}
+    #scg-overlay #scg-panel button#scg-extract-preset{display:flex!important;align-items:center!important;justify-content:center!important;gap:6px!important;width:100%!important;min-height:32px!important;margin:0!important;padding:6px 10px!important;border:1px solid var(--scg-border)!important;border-radius:4px!important;background:var(--scg-card)!important;color:var(--scg-text)!important;font-size:10.5px!important;font-weight:550!important}
+    #scg-overlay #scg-panel button#scg-extract-preset i{color:var(--scg-accent)!important;font-size:11px!important}
+    #scg-overlay #scg-panel .scg-tpl-gen-status,#scg-overlay #scg-panel .scg-preset-result{margin:4px 1px 0!important;font-size:9.5px!important;line-height:1.5!important;color:var(--scg-muted)!important}
+    #scg-overlay #scg-panel .scg-preset-result[hidden],#scg-overlay #scg-panel .scg-tpl-gen-status[hidden]{display:none!important}
+    #scg-overlay #scg-panel .scg-preset-box{padding:7px 8px!important;border:1px solid var(--scg-border)!important;border-radius:4px!important;background:var(--scg-card)!important}
+    #scg-overlay #scg-panel .scg-preset-candidates{display:flex!important;flex-wrap:wrap!important;gap:5px!important;margin-top:5px!important}
+    #scg-overlay #scg-panel button.scg-preset-chip{display:inline-flex!important;align-items:center!important;gap:4px!important;width:auto!important;min-height:24px!important;margin:0!important;padding:3px 8px!important;border:1px solid var(--scg-border)!important;border-radius:999px!important;background:var(--scg-card-2)!important;color:var(--scg-text)!important;font-size:9.5px!important;line-height:1.25!important;max-width:100%!important}
+    #scg-overlay #scg-panel button.scg-preset-chip span{overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important}
+    #scg-overlay #scg-panel button.scg-preset-chip small{opacity:.72!important;font-size:8.5px!important;flex:0 0 auto!important}
+    #scg-overlay #scg-panel button.scg-preset-chip.is-active{border-color:var(--scg-accent)!important;background:var(--scg-soft)!important;font-weight:600!important}
+    #scg-overlay #scg-panel .scg-tpl-source{display:flex!important;align-items:center!important;justify-content:space-between!important;gap:6px!important;margin:0 1px 5px!important;font-size:9.5px!important;line-height:1.4!important;color:var(--scg-muted)!important}
+    #scg-overlay #scg-panel .scg-tpl-source strong{color:var(--scg-text)!important;font-weight:600!important}
+    #scg-history-list{display:flex;flex-direction:column;gap:0;margin-top:8px;border-top:1px solid var(--scg-border)}
+    #scg-history-list button.scg-option{position:relative;display:block;width:100%;min-height:0;margin:0;padding:12px 36px 12px 5px;border:0!important;border-bottom:1px solid var(--scg-border)!important;border-radius:0!important;text-align:left;white-space:normal;background:transparent!important;box-shadow:none!important}
+    #scg-history-list button.scg-option::before{display:none!important;content:none!important}
+    #scg-history-list button.scg-option::after{content:'';position:absolute;right:5px;top:50%;width:14px;height:14px;transform:translateY(-50%);border:1px solid var(--scg-muted);border-radius:2px;background:transparent}
+    #scg-history-list button.scg-option.scg-selected-option{outline:0!important;border-color:var(--scg-border)!important;background:var(--scg-soft)!important;box-shadow:none!important}
+    #scg-history-list button.scg-option.scg-selected-option::after{content:'✓'!important;display:grid!important;place-items:center!important;color:#fff!important;border:0!important;background:var(--scg-accent)!important;font-size:9px!important}
+    @media(max-width:420px){#scg-overlay #scg-panel .scg-tpl-gen-row{flex-direction:column!important}#scg-overlay #scg-panel button#scg-gen-template{width:100%!important;min-height:31px!important;height:31px!important}}
   `;
   (document.head||document.documentElement).appendChild(st);
 }
@@ -1211,9 +2160,6 @@ function removeWandEntry(){
 }
 
 /* ==================== 入口 2：快捷栏（输入框正上方，电脑本地 / 手机本地 / TT 通用） ==================== */
-let lastQrBarNode=null;
-let qrBarForceHidden=false;
-
 function createQuickBarButton(){
   const btn=document.createElement("div");
   btn.id="scg-qr-entry";
@@ -1257,44 +2203,44 @@ function findAboveInputInsertionPoint(){
   return null;
 }
 
+function isNativeQrBarUsable(qrBar){
+  if(!qrBar)return false;
+  if(qrBar.classList.contains("displayNone")||qrBar.classList.contains("qr--hidden")||qrBar.style.display==="none")return false;
+  const barCs=getComputedStyle(qrBar);
+  if(barCs.display==="none"||barCs.visibility==="hidden")return false;
+  return true;
+}
+
 function ensureQuickBarEntry(){
   const qrBar=document.querySelector("#qr--bar");
-  if(qrBar!==lastQrBarNode){
-    lastQrBarNode=qrBar;
-    qrBarForceHidden=false;
-  }
+  const formReady=(document.querySelector("#send_form")?.offsetWidth||getInput()?.offsetWidth||0)>0;
 
-  if(qrBar&&!qrBarForceHidden){
+  if(isNativeQrBarUsable(qrBar)){
     const usableBtnBoxes=[...qrBar.querySelectorAll(".qr--buttons")].filter(el=>
       !el.classList.contains("displayNone")&&
       !el.classList.contains("qr--hidden")&&
-      el.style.display!=="none"
+      el.style.display!=="none"&&
+      getComputedStyle(el).display!=="none"
     );
     const targetBox=usableBtnBoxes.find(el=>el.children.length>0)||usableBtnBoxes[0]||qrBar;
     let entry=document.querySelector("#scg-qr-entry");
     if(!entry||!targetBox.contains(entry)){
       entry?.remove();
-      document.querySelector("#scg-qr-host-bar")?.remove();
       entry=createQuickBarButton();
       targetBox.appendChild(entry);
     }
-    const formReady=(document.querySelector("#send_form")?.offsetWidth||getInput()?.offsetWidth||0)>0;
-    if(formReady){
-      const barCs=getComputedStyle(qrBar);
-      const btnCs=getComputedStyle(entry);
-      const barRect=qrBar.getBoundingClientRect();
-      if(barCs.display==="none"||barCs.visibility==="hidden"||btnCs.display==="none"||barRect.height<4){
-        qrBarForceHidden=true;
-        entry.remove();
-      }else{
-        return;
-      }
-    }else{
+    if(!formReady)return;
+    const btnCs=getComputedStyle(entry);
+    const barRect=qrBar.getBoundingClientRect();
+    if(btnCs.display!=="none"&&barRect.height>=4){
+      // 原生快捷回复栏正常显示时，移除独立兜底行，避免双栏并存
+      document.querySelector("#scg-qr-host-bar")?.remove();
       return;
     }
+    entry.remove();
   }
 
-  // 当 TT 酒馆或特定美化主题未启用/强制隐藏 #qr--bar 时，直接在输入框正上方挂载独立快捷栏行
+  // 原生 #qr--bar 不存在或处于隐藏状态时，自动回退到输入框正上方的独立快捷栏行
   const point=findAboveInputInsertionPoint();
   if(!point||!point.parent)return;
   let hostBar=document.querySelector("#scg-qr-host-bar");
@@ -1396,7 +2342,6 @@ function bindFloatBallEvents(ball){
     ball.style.top=clampedTop+"px";
     ball.style.bottom="auto";
 
-    // 仅当拖动至屏幕左右侧边阈值内时直接贴边吸附；在中间任意区域均不强制吸附
     if(rawLeft<=EDGE_SNAP_THRESHOLD){
       ball.dataset.dock="left";
       ball.style.left="0px";
@@ -1484,6 +2429,10 @@ function bindFloatBallEvents(ball){
     });
   }
 
+  ball.addEventListener("click",e=>{
+    e.preventDefault();
+    e.stopPropagation();
+  },true);
   ball.addEventListener("keydown",e=>{
     if(e.key==="Enter"||e.key===" ")triggerOpenFromEntry(e,false);
   });
