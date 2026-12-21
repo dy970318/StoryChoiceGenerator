@@ -1,6 +1,6 @@
 (()=>{
 "use strict";
-console.log("[NextChapter / StoryChoiceGenerator] v1.5.53 Loaded · Critical Regex Escape Fix, Cross-Chat Floor Isolation & Swipe Sync · 3-Platform Universal");
+console.log("[NextChapter / StoryChoiceGenerator] v1.5.54 Loaded · ST 1.19 Zero-Lag Performance Optimization (O(1) DOM Guard, Prompt Dedupe & Throttled Observer) · 3-Platform Universal");
 
 const STORAGE={
   history:"scg-history",
@@ -2202,29 +2202,42 @@ function resolveSetExtensionPromptFn(ctx){
   return null;
 }
 
+let lastInjectedPromptCache=null;
+let lastInjectedFnRef=null;
+
 function clearSyncExtensionPrompt(ctxArg){
   try{
     const ctx=ctxArg||getContextSafe();
     const fn=resolveSetExtensionPromptFn(ctx);
-    if(fn){
+    if(fn&&(lastInjectedPromptCache!==""||lastInjectedFnRef!==fn)){
+      lastInjectedPromptCache="";
+      lastInjectedFnRef=fn;
       // position=1 (IN_CHAT), depth=0, scan=false, role=0 (SYSTEM)
       fn(SCG_SYNC_PROMPT_KEY,"",1,0,false,0);
     }
   }catch(e){}
 }
 
-function syncPromptInjectionState(){
+function syncPromptInjectionState(force=false){
   try{
     const ctx=getContextSafe();
     const fn=resolveSetExtensionPromptFn(ctx);
     if(!fn)return false;
     if(isSyncDirectActive()&&!generating&&!generatingTemplate){
       const promptText=buildSameRequestSyncPrompt(ctx);
-      // 注入到聊天末尾 depth=0 系统层，确保主模型在写完本轮正文后紧接着输出 <scg_choices>
-      fn(SCG_SYNC_PROMPT_KEY,promptText,1,0,false,0);
+      if(force||lastInjectedPromptCache!==promptText||lastInjectedFnRef!==fn){
+        lastInjectedPromptCache=promptText;
+        lastInjectedFnRef=fn;
+        // 注入到聊天末尾 depth=0 系统层，确保主模型在写完本轮正文后紧接着输出 <scg_choices>
+        fn(SCG_SYNC_PROMPT_KEY,promptText,1,0,false,0);
+      }
       return true;
     }else{
-      fn(SCG_SYNC_PROMPT_KEY,"",1,0,false,0);
+      if(force||lastInjectedPromptCache!==""||lastInjectedFnRef!==fn){
+        lastInjectedPromptCache="";
+        lastInjectedFnRef=fn;
+        fn(SCG_SYNC_PROMPT_KEY,"",1,0,false,0);
+      }
       return false;
     }
   }catch(e){
@@ -2566,7 +2579,6 @@ function hookPresetSelector(){
 
 function initSendCleanup(){
   hookPresetSelector();
-  syncPromptInjectionState();
   try{
     const ctx=getContextSafe();
     const source=ctx?.eventSource;
@@ -2575,6 +2587,7 @@ function initSendCleanup(){
     const sendNames=[types.MESSAGE_SENT,types.USER_MESSAGE_RENDERED].filter(Boolean);
     if(!sendNames.length)return;
     boundEventSource=source;
+    syncPromptInjectionState();
     for(const name of sendNames){
       source.on(name,()=>{
         resetInputBridgeAfterSend();
@@ -2626,7 +2639,7 @@ function initSendCleanup(){
         stProseGenStopped=false;
         syncExtractedInThisGen=false;
         syncArmedForCurrentGen=isSyncDirectActive();
-        syncPromptInjectionState();
+        syncPromptInjectionState(true);
         renderInlineBoxContent();
       });
     }
@@ -2760,9 +2773,19 @@ function openPanel(targetPage){
 
 /* ==================== 入口 4：楼层末尾内嵌折叠「选项盒」（带本层专属历史记录切换） ==================== */
 function findLatestAiMessageElement(){
-  const list=document.querySelectorAll("#chat .mes");
-  for(let i=list.length-1;i>=0;i--){
-    const el=list[i];
+  const chatRoot=document.getElementById("chat");
+  if(!chatRoot)return null;
+  // 从 #chat 末尾子节点向前 O(1) 逆向查找最新一条 AI 消息，避免在大楼层聊天中全量 querySelectorAll("#chat .mes")
+  for(let el=chatRoot.lastElementChild;el;el=el.previousElementSibling){
+    if(!el.classList?.contains("mes"))continue;
+    if(el.getAttribute("is_user")==="true"||el.classList.contains("is_user"))continue;
+    if(el.getAttribute("is_system")==="true"||el.classList.contains("is_system"))continue;
+    if(el.id==="chat_empty_placeholder")continue;
+    return el;
+  }
+  const fallbackList=chatRoot.querySelectorAll(".mes");
+  for(let i=fallbackList.length-1;i>=0;i--){
+    const el=fallbackList[i];
     if(el.getAttribute("is_user")==="true"||el.classList.contains("is_user"))continue;
     if(el.getAttribute("is_system")==="true"||el.classList.contains("is_system"))continue;
     if(el.id==="chat_empty_placeholder")continue;
@@ -2971,16 +2994,18 @@ function ensureInlineOptionBox(){
     return;
   }
 
-  const mesIdAttr=latestMes.getAttribute("mesid")||String([...document.querySelectorAll("#chat .mes")].indexOf(latestMes));
+  const mesIdAttr=latestMes.getAttribute("mesid")||latestMes.dataset?.mesid||"latest";
+  let box=document.getElementById("scg-inline-box");
+  const mesText=latestMes.querySelector(".mes_text");
+  if(box&&box.isConnected&&mesText&&box.previousElementSibling===mesText&&inlineMountedKey.endsWith(`::${mesIdAttr}`)){
+    return;
+  }
   const ctx=getContextSafe();
   const chatId=String(ctx?.chatId||"default");
   const nextMountKey=`${chatId}::${mesIdAttr}`;
 
-  const mesText=latestMes.querySelector(".mes_text");
   const mesBlock=latestMes.querySelector(".mes_block")||latestMes;
   const targetParent=mesText?.parentElement||mesBlock;
-
-  let box=document.querySelector("#scg-inline-box");
   let createdOrMoved=false;
   if(!box){
     box=createInlineBoxSkeleton();
@@ -3207,20 +3232,25 @@ function bindSafeTapEvents(el,fromMenu){
   },true);
 }
 
-/* ==================== 入口 1：魔棒菜单（三端兼容 · 羽毛笔图标 +「下一章」） ==================== */
+/* ==================== 入口 1：魔棒菜单（三端兼容 · O(1) 零卡顿快速挂载） ==================== */
+let lastFallbackWandScanAt=0;
+
 function isPageWrapper(el){
   if(!el||el===document.body||el===document.documentElement)return true;
   const badIds=new Set(["sheld","form_sheld","send_form","chat","top-bar","top-settings-holder","scg-overlay","scg-panel","nonQRFormItems","movingDivs"]);
-  if(badIds.has(el.id)||el.closest("#scg-overlay, #top-settings-holder"))return true;
+  if(badIds.has(el.id)||el.closest("#chat, #scg-overlay, #top-settings-holder"))return true;
   if(el.querySelector?.("#chat, #send_textarea, #sheld"))return true;
   return false;
 }
 
 function findTranslateWandContainers(){
   const results=[];
-  for(const e of document.querySelectorAll("div,ul,nav,button")){
+  // 仅在标准 #extensionsMenu 不存在的深度魔改端作为低频兜底，且彻底跳过 #chat 与设置抽屉等重型子树
+  for(const e of document.querySelectorAll(".list-group, [id*='Menu'], [class*='Menu'], ul, nav")){
     if(isPageWrapper(e))continue;
+    if(e.children.length>60)continue;
     const txt=e.textContent||"";
+    if(txt.length>1200)continue;
     const hasZh=txt.includes("翻译输入")&&txt.includes("翻译聊天");
     const hasEn=txt.includes("Translate Input")&&txt.includes("Translate Chat");
     if(hasZh||hasEn){
@@ -3231,7 +3261,7 @@ function findTranslateWandContainers(){
   return results;
 }
 
-function collectAllWandTargets(){
+function collectAllWandTargets(forceDeep=false){
   const targets=[];
   const addTarget=el=>{
     if(!el||isPageWrapper(el))return;
@@ -3242,12 +3272,18 @@ function collectAllWandTargets(){
     }
     targets.push(el);
   };
-  for(const t of findTranslateWandContainers())addTarget(t);
+  // 优先 O(1) 命中标准 SillyTavern（含 1.19+）魔棒容器，彻底避免全页遍历 DOM 与 textContent！
   for(const m of document.querySelectorAll("#extensionsMenu, #extensions_menu"))addTarget(m);
   if(!targets.length){
     const extBtn=document.querySelector(".extensionsMenuExtensionButton");
     const listParent=extBtn?.closest(".list-group, [id*='extensionsMenu'], [class*='extensionsMenu']");
     if(listParent)addTarget(listParent);
+  }
+  // 仅当标准 ID 与类名均不存在时（极少数定制壳），才按节流间隔执行轻量级兜底查找
+  const now=Date.now();
+  if(!targets.length&&(forceDeep||now-lastFallbackWandScanAt>3000)){
+    lastFallbackWandScanAt=now;
+    for(const t of findTranslateWandContainers())addTarget(t);
   }
   return targets;
 }
@@ -3263,9 +3299,15 @@ function createWandEntryElement(assignPrimaryId){
   return item;
 }
 
-function ensureWandEntry(){
-  document.querySelectorAll("#scg_wand_container").forEach(w=>w.remove());
-  const targets=collectAllWandTargets();
+function ensureWandEntry(forceCheck=false){
+  const existing=document.getElementById("scg-entry");
+  if(!forceCheck&&existing&&existing.isConnected){
+    const stdMenu=document.getElementById("extensionsMenu")||document.getElementById("extensions_menu");
+    if(!stdMenu||stdMenu.contains(existing))return;
+  }
+  const legacyWrap=document.getElementById("scg_wand_container");
+  if(legacyWrap)legacyWrap.remove();
+  const targets=collectAllWandTargets(forceCheck);
   if(!targets.length)return;
   document.querySelectorAll(".scg-wand-entry, #scg-entry").forEach(el=>{
     if(!targets.some(t=>t.contains(el)))el.remove();
@@ -3275,7 +3317,7 @@ function ensureWandEntry(){
     const item=createWandEntryElement(idx===0);
     menu.appendChild(item);
   });
-  const wandBtn=document.querySelector("#extensionsMenuButton");
+  const wandBtn=document.getElementById("extensionsMenuButton");
   if(wandBtn&&wandBtn.style.display==="none")wandBtn.style.removeProperty("display");
 }
 
@@ -3336,8 +3378,16 @@ function isNativeQrBarUsable(qrBar){
 }
 
 function ensureQuickBarEntry(){
-  const qrBar=document.querySelector("#qr--bar");
-  const formReady=(document.querySelector("#send_form")?.offsetWidth||getInput()?.offsetWidth||0)>0;
+  const existingEntry=document.getElementById("scg-qr-entry");
+  const qrBar=document.getElementById("qr--bar");
+  // O(1) 快速短路：若按钮已挂载在有效的宿主栏内且原生快捷栏未被隐藏，完全跳过 getComputedStyle / getBoundingClientRect 强制回流！
+  if(existingEntry&&existingEntry.isConnected){
+    const inNative=qrBar&&qrBar.contains(existingEntry)&&!qrBar.classList.contains("displayNone")&&!qrBar.classList.contains("qr--hidden")&&qrBar.style.display!=="none";
+    const hostBar=document.getElementById("scg-qr-host-bar");
+    const inHost=hostBar&&hostBar.isConnected&&hostBar.contains(existingEntry)&&(!qrBar||qrBar.classList.contains("displayNone")||qrBar.classList.contains("qr--hidden")||qrBar.style.display==="none");
+    if(inNative||inHost)return;
+  }
+  const formReady=(document.getElementById("send_form")?.offsetWidth||getInput()?.offsetWidth||0)>0;
 
   if(isNativeQrBarUsable(qrBar)){
     const usableBtnBoxes=[...qrBar.querySelectorAll(".qr--buttons")].filter(el=>
@@ -3587,11 +3637,14 @@ function removeFloatBallEntry(){
 
 let wandBtnHooked=null;
 function hookWandButton(){
-  const btn=document.querySelector("#extensionsMenuButton");
+  const btn=document.getElementById("extensionsMenuButton");
   if(btn&&wandBtnHooked!==btn){
     wandBtnHooked=btn;
-    btn.addEventListener("click",()=>syncEntries(),{passive:true});
-    btn.addEventListener("touchend",()=>syncEntries(),{passive:true});
+    const onOpenWand=()=>{
+      if(getEntryModes().includes("wand"))ensureWandEntry(true);
+    };
+    btn.addEventListener("click",onOpenWand,{passive:true});
+    btn.addEventListener("touchend",onOpenWand,{passive:true});
   }
 }
 
@@ -3599,7 +3652,8 @@ function syncEntries(){
   injectEntryCompatStyle();
   initSendCleanup();
   hookWandButton();
-  document.querySelector("#scg-bottom-bar")?.remove();
+  const oldBottom=document.getElementById("scg-bottom-bar");
+  if(oldBottom)oldBottom.remove();
   const modes=getEntryModes();
   if(modes.includes("wand"))ensureWandEntry();else removeWandEntry();
   if(modes.includes("qr"))ensureQuickBarEntry();else removeQuickBarEntry();
@@ -3607,14 +3661,21 @@ function syncEntries(){
   if(modes.includes("box"))ensureInlineOptionBox();else removeInlineOptionBox();
 }
 
-let scanScheduled=false;
+let scanTimer=null;
 function scheduleScan(){
-  if(scanScheduled)return;
-  scanScheduled=true;
-  requestAnimationFrame(()=>{
-    scanScheduled=false;
+  if(scanTimer!==null)return;
+  scanTimer=setTimeout(()=>{
+    scanTimer=null;
     syncEntries();
-  });
+  },360);
+}
+
+function isIgnorableMutationNode(node){
+  if(!node||node.nodeType!==1)return true;
+  const id=node.id||"";
+  if(id.startsWith("scg-"))return true;
+  if(node.classList&&(node.classList.contains("scg-toast")||node.classList.contains("scg-wand-entry")))return true;
+  return false;
 }
 
 function hydrateChoicesForCurrentFloor(){
@@ -3639,14 +3700,39 @@ function boot(){
   const root=document.body||document.documentElement;
   if(root){
     new MutationObserver(mutations=>{
-      if(stProseGenPending&&syncArmedForCurrentGen)scheduleStreamMask();
-      const hasExternal=mutations.some(m=>{
+      if(stProseGenPending&&syncArmedForCurrentGen){
+        // 流式吐字期间仅在聊天区变化时触发遮罩检查，不反复触发入口扫描
+        for(let i=0;i<mutations.length;i++){
+          const t=mutations[i].target;
+          if(t&&t.nodeType===1&&(t.classList?.contains("mes_text")||t.closest?.(".mes_text"))){
+            scheduleStreamMask();
+            break;
+          }
+        }
+        return;
+      }
+      let needScan=false;
+      for(let i=0;i<mutations.length;i++){
+        const m=mutations[i];
         const t=m.target;
-        if(!t||t.nodeType!==1)return true;
-        if(t.closest?.("#scg-overlay, #scg-inline-box, #scg-float-ball, #scg-qr-host-bar, .scg-toast"))return false;
-        return true;
-      });
-      if(hasExternal)scheduleScan();
+        if(!t||t.nodeType!==1)continue;
+        if(t.id?.startsWith("scg-")||t.closest?.("#scg-overlay, #scg-inline-box, #scg-float-ball, #scg-qr-host-bar, .scg-toast"))continue;
+        // 忽略纯文本节点刷新（如 ST 1.19 顶栏计时器、Token 计数器、流式打字文本等），仅当存在真实 HTML 元素增删时才节流检查入口挂载
+        let hasElementDelta=false;
+        for(let j=0;j<m.addedNodes.length;j++){
+          if(!isIgnorableMutationNode(m.addedNodes[j])){hasElementDelta=true;break}
+        }
+        if(!hasElementDelta){
+          for(let j=0;j<m.removedNodes.length;j++){
+            if(!isIgnorableMutationNode(m.removedNodes[j])){hasElementDelta=true;break}
+          }
+        }
+        if(hasElementDelta){
+          needScan=true;
+          break;
+        }
+      }
+      if(needScan)scheduleScan();
     }).observe(root,{childList:true,subtree:true});
   }
   setTimeout(syncEntries,600);
