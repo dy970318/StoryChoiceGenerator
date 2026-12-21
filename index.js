@@ -1,6 +1,6 @@
 (()=>{
 "use strict";
-console.log("[NextChapter / StoryChoiceGenerator] v1.5.54 Loaded · ST 1.19 Zero-Lag Performance Optimization (O(1) DOM Guard, Prompt Dedupe & Throttled Observer) · 3-Platform Universal");
+console.log("[NextChapter / StoryChoiceGenerator] v1.5.55 Loaded · Same-Floor Regenerate/Swipe Fingerprint Binding & Clean Inline Box Reset · 3-Platform Universal");
 
 const STORAGE={
   history:"scg-history",
@@ -190,7 +190,7 @@ function storageRemove(key){
 }
 
 let choices=[],selected=[],generating=false,currentHistory=0,currentPage="main";
-let choicesFloor=null,inlineCollapsed=true,inlineMountedKey="",inlineHistoryFloor=null,inlineHistoryIdx=0;
+let choicesFloor=null,inlineCollapsed=true,inlineMountedKey="",inlineHistoryFloor=null,inlineHistoryIdx=0,inlineActiveBranchKey="";
 let stProseGenPending=false,stProseGenStopped=false,lastAutoGenSignature="",autoGenTimer=null;
 let syncArmedForCurrentGen=false,syncExtractedInThisGen=false,streamMaskScheduled=false;
 let generatingTemplate=false,lastTplTopic="",lastTplGenStatus="";
@@ -1411,16 +1411,35 @@ function getCurrentChatKey(ctx){
     return "";
   }
 }
-function getCurrentSwipeKey(ctx,floor){
+function getFloorMessageObj(ctx,floor){
   try{
-    const chat=Array.isArray(ctx?.chat)?ctx.chat:(Array.isArray(window.chat)?window.chat:[]);
+    const c=ctx||getContextSafe();
+    const chat=Array.isArray(c?.chat)?c.chat:(Array.isArray(window.chat)?window.chat:[]);
     const idx=(typeof floor==="number"&&floor>=1)?floor-1:chat.length-1;
-    const msg=chat[idx];
-    if(msg&&Number.isInteger(msg.swipe_id))return msg.swipe_id;
-  }catch(e){}
+    return chat[idx]||null;
+  }catch(e){
+    return null;
+  }
+}
+function computeProseFingerprint(rawMes){
+  const clean=String(rawMes||"")
+    .replace(/(?:```[a-zA-Z0-9_-]*\s*)?<scg_choices\b[^>]*>[\s\S]*?(?:<\/scg_choices>(?:\s*```)?|$)/gi,"")
+    .replace(/\r/g,"")
+    .trim();
+  if(!clean)return "";
+  return `${clean.length}:${clean.slice(0,36)}:${clean.slice(-36)}`;
+}
+function getCurrentProseSig(ctx,floor){
+  const msg=getFloorMessageObj(ctx,floor);
+  if(!msg||msg.is_user||msg.is_system)return "";
+  return computeProseFingerprint(msg.mes);
+}
+function getCurrentSwipeKey(ctx,floor){
+  const msg=getFloorMessageObj(ctx,floor);
+  if(msg&&Number.isInteger(msg.swipe_id))return msg.swipe_id;
   return null;
 }
-function getFloorHistoryRecords(floor,preferCurrentSwipe=true){
+function getFloorHistoryRecords(floor,preferCurrentBranch=true){
   const h=getHistory();
   if(floor==null){
     return choices.length?[{time:"",floor:null,choices}]:[];
@@ -1432,21 +1451,35 @@ function getFloorHistoryRecords(floor,preferCurrentSwipe=true){
     if(r.chatKey&&curChatKey&&r.chatKey!==curChatKey)return false;
     return true;
   });
-  if(!preferCurrentSwipe||!allFloor.length)return allFloor;
+  if(!preferCurrentBranch||!allFloor.length)return allFloor;
+
+  const curProseSig=getCurrentProseSig(ctx,floor);
   const curSwipe=getCurrentSwipeKey(ctx,floor);
-  if(curSwipe==null)return allFloor;
-  // 若当前楼层记录带有 swipeId，优先展示属于当前这一个 Swipe 分支的选项记录；若当前 Swipe 尚未单独生成过，则返回空以便用户按需为新 Swipe 生成（旧记录仍在全局历史中完整保留，切回原 Swipe 自动恢复！）
-  const hasAnySwipeTagged=allFloor.some(r=>Number.isInteger(r.swipeId));
-  if(!hasAnySwipeTagged)return allFloor;
-  return allFloor.filter(r=>r.swipeId===curSwipe||r.swipeId==null);
+
+  return allFloor.filter(r=>{
+    // 1. 优先校验正文内容指纹（精准识别酒馆 Regenerate 原地重写覆盖 swipe_id=0、以及新生成 Swipe 分支的情况！）
+    if(r.proseSig&&curProseSig){
+      return r.proseSig===curProseSig;
+    }
+    // 2. 兼容 v1.5.51~54 仅带有 swipeId 的历史记录：严格匹配 swipeId（不再把旧的无标记录兜底混入新 Swipe）
+    if(Number.isInteger(r.swipeId)&&curSwipe!=null){
+      return r.swipeId===curSwipe;
+    }
+    // 3. 兼容更早期既无 proseSig 也无 swipeId 的历史记录：仅在初始 swipe 0 下显示，切到新 swipe 后自动留空恢复待生成
+    if(r.swipeId==null&&!r.proseSig&&curSwipe!=null&&curSwipe>0){
+      return false;
+    }
+    return true;
+  });
 }
 function saveHistory(explicitFloor){
   const ctx=getContextSafe();
   const h=getHistory();
   const floor=explicitFloor!==undefined?explicitFloor:floorFromContext(ctx);
   const swipeId=getCurrentSwipeKey(ctx,floor);
+  const proseSig=getCurrentProseSig(ctx,floor);
   const chatKey=getCurrentChatKey(ctx);
-  h.unshift({time:new Date().toLocaleString(),chatKey,floor,swipeId,choices:choices.map(x=>({...x}))});
+  h.unshift({time:new Date().toLocaleString(),chatKey,floor,swipeId,proseSig,choices:choices.map(x=>({...x}))});
   while(h.length>getHistoryLimit())h.pop();
   setHistory(h);
 }
@@ -2404,6 +2437,7 @@ function applySyncExtractedChoices(parsed,floor){
   clearPluginSelectionsFromInput();
   saveHistory(floor);
   currentHistory=0;
+  inlineActiveBranchKey=getCurrentBranchKey(getContextSafe());
   inlineHistoryFloor=floor;
   inlineHistoryIdx=0;
   if(hasBoxEntry())inlineCollapsed=false;
@@ -2443,6 +2477,7 @@ async function generateChoices(opts={}){
     clearPluginSelectionsFromInput();
     saveHistory(floor);
     currentHistory=0;
+    inlineActiveBranchKey=getCurrentBranchKey(getContextSafe());
     inlineHistoryFloor=floor;
     inlineHistoryIdx=0;
     if(hasBoxEntry())inlineCollapsed=false;
@@ -2501,6 +2536,48 @@ function resetInputBridgeAfterSend(){
   }
 }
 
+function getCurrentBranchKey(ctx){
+  const c=ctx||getContextSafe();
+  const floor=floorFromContext(c);
+  if(floor==null)return "";
+  const chatKey=getCurrentChatKey(c);
+  const swipeId=getCurrentSwipeKey(c,floor);
+  const proseSig=getCurrentProseSig(c,floor);
+  return `${chatKey}::${floor}::${swipeId??""}::${proseSig}`;
+}
+
+function syncStateToCurrentProseBranch(){
+  const ctx=getContextSafe();
+  const curFloor=floorFromContext(ctx);
+  const nextBranchKey=getCurrentBranchKey(ctx);
+  if(!nextBranchKey||nextBranchKey===inlineActiveBranchKey)return false;
+  const prevBranchKey=inlineActiveBranchKey;
+  inlineActiveBranchKey=nextBranchKey;
+  inlineHistoryFloor=curFloor;
+  inlineHistoryIdx=0;
+
+  const branchRecs=getFloorHistoryRecords(curFloor,true);
+  if(branchRecs.length){
+    choices=branchRecs[0].choices.map(x=>({...x}));
+    choicesFloor=curFloor;
+    lastStatusText=`已载入本分支 ${choices.length} 个剧情选项${curFloor!=null?` · 剧情楼层 ${curFloor}`:""}`;
+    if(hasBoxEntry())inlineCollapsed=false;
+  }else{
+    choices=[];
+    choicesFloor=null;
+    lastStatusText="等待生成...";
+    // 若是从旧正文分支切换到尚未生成选项的新重Roll正文（且当前未在生成选项），自动将选项盒恢复为干净折叠的「待生成」初始状态，并清除输入框里勾选的旧分支失效选项
+    if(prevBranchKey&&selected.length){
+      clearPluginSelectionsFromInput();
+    }
+    if(!generating&&!stProseGenPending){
+      inlineCollapsed=true;
+    }
+  }
+  if(document.querySelector("#scg-overlay")&&currentPage==="main")renderChoices();
+  return true;
+}
+
 function handleProseGenerationFinished(allowFallbackTimer=true){
   // 确保外部插件的 quiet/dryRun 请求结束后立即恢复同步直出提示词挂载状态
   if(!generating&&!generatingTemplate)syncPromptInjectionState();
@@ -2537,6 +2614,7 @@ function handleProseGenerationFinished(allowFallbackTimer=true){
     const wasSyncArmed=syncArmedForCurrentGen;
     stProseGenPending=false;
     syncArmedForCurrentGen=false;
+    syncStateToCurrentProseBranch();
     syncEntries();
 
     const timing=getGenTiming();
@@ -2603,6 +2681,7 @@ function initSendCleanup(){
         syncExtractedInThisGen=false;
         lastAutoGenSignature="";
         inlineMountedKey="";
+        inlineActiveBranchKey="";
         inlineHistoryFloor=null;
         inlineHistoryIdx=0;
         inlineCollapsed=true;
@@ -2639,6 +2718,8 @@ function initSendCleanup(){
         stProseGenStopped=false;
         syncExtractedInThisGen=false;
         syncArmedForCurrentGen=isSyncDirectActive();
+        // 开始生成新一轮正文或同层重Roll正文时，先收起上一版正文的旧选项盒列表，待新正文完成后恢复初始待生成或展示新选项
+        inlineCollapsed=true;
         syncPromptInjectionState(true);
         renderInlineBoxContent();
       });
@@ -2691,24 +2772,10 @@ function initSendCleanup(){
     }
     if(types.MESSAGE_SWIPED){
       source.on(types.MESSAGE_SWIPED,()=>{
-        // 左右切换已有 Swipe 分支时：自动切回该 Swipe 对应的选项记录；若新 Swipe 尚未生成过选项，则同步重置避免主弹窗残留旧分支选项
-        inlineHistoryIdx=0;
-        const curFloor=floorFromContext(getContextSafe());
-        const swipeRecs=getFloorHistoryRecords(curFloor,true);
-        if(swipeRecs.length){
-          choices=swipeRecs[0].choices.map(x=>({...x}));
-          choicesFloor=curFloor;
-          lastStatusText=`已载入本分支 ${choices.length} 个剧情选项${curFloor!=null?` · 剧情楼层 ${curFloor}`:""}`;
-          inlineCollapsed=false;
-        }else{
-          choices=[];
-          choicesFloor=null;
-          lastStatusText="等待生成...";
-          if(!generating&&!stProseGenPending)inlineCollapsed=true;
-        }
+        inlineActiveBranchKey="";
+        syncStateToCurrentProseBranch();
         syncEntries();
         renderInlineBoxContent();
-        if(document.querySelector("#scg-overlay")&&currentPage==="main")renderChoices();
       });
     }
     if(types.OAI_PRESET_CHANGED_AFTER){
@@ -2875,6 +2942,11 @@ function renderInlineBoxContent(){
   if(toggleBtn)toggleBtn.setAttribute("aria-expanded",String(!inlineCollapsed));
 
   const ctx=getContextSafe();
+  if(!stProseGenPending&&!generating){
+    syncStateToCurrentProseBranch();
+    box.classList.toggle("is-collapsed",Boolean(inlineCollapsed));
+    if(toggleBtn)toggleBtn.setAttribute("aria-expanded",String(!inlineCollapsed));
+  }
   const currentFloor=floorFromContext(ctx);
   if(inlineHistoryFloor!==currentFloor){
     inlineHistoryFloor=currentFloor;
@@ -3683,6 +3755,7 @@ function hydrateChoicesForCurrentFloor(){
     const ctx=getContextSafe();
     const curFloor=floorFromContext(ctx);
     if(curFloor==null)return;
+    inlineActiveBranchKey=getCurrentBranchKey(ctx);
     const recs=getFloorHistoryRecords(curFloor,true);
     if(recs.length&&Array.isArray(recs[0].choices)&&recs[0].choices.length){
       choices=recs[0].choices.map(x=>({...x}));
