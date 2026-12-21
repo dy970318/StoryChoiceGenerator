@@ -1,6 +1,6 @@
 (()=>{
 "use strict";
-console.log("[StoryChoiceGenerator] v1.5.47 Loaded · Comprehensive Audit & Bugfix Release · 3-Platform Universal");
+console.log("[NextChapter / StoryChoiceGenerator] v1.5.53 Loaded · Critical Regex Escape Fix, Cross-Chat Floor Isolation & Swipe Sync · 3-Platform Universal");
 
 const STORAGE={
   history:"scg-history",
@@ -15,10 +15,19 @@ const STORAGE={
   historyFloorGap:"scg-history-floor-gap",
   entryMode:"scg-entry-mode",
   entryModes:"scg-entry-modes",
-  floatPos:"scg-float-pos"
+  floatPos:"scg-float-pos",
+  displayMode:"scg-display-mode",
+  autoGenerate:"scg-auto-generate",
+  genTiming:"scg-gen-timing",
+  builtinPreset:"scg-builtin-preset"
 };
 
-const VALID_ENTRY_MODES=["wand","qr","float"];
+const VALID_ENTRY_MODES=["wand","qr","float","box"];
+const VALID_GEN_TIMINGS=["manual","after","sync"];
+const VALID_BUILTIN_PRESETS=["plot","user","mix"];
+const SCG_SYNC_PROMPT_KEY="scg_next_chapter_sync_inject";
+const SCG_SYNC_OPEN_TAG="<scg_choices>";
+const SCG_SYNC_CLOSE_TAG="</scg_choices>";
 
 const PREVIOUS_DEFAULT_TEMPLATE=`[剧情选项]
 ①[顺势而为] 自然延续：沿着当前剧情最自然的因果关系继续发展。优先考虑人物此刻最可能产生的念头、反应与行动，让故事在不刻意制造戏剧冲突的情况下继续向前。
@@ -117,6 +126,59 @@ const DEFAULT_TEMPLATE=`[剧情选项]
 ⑤[意外变量] 具体剧情提案
 ⑥[远景展开] 具体剧情提案`;
 
+const USER_RP_TEMPLATE=`[剧情选项]
+①[言语回应] 顺势接话或表态：结合对方刚刚的台词、情绪与潜台词，替 {{user}} 设计当下最自然贴切的开口回应方向（包含说话语气、神态与核心表达意图，给出一两句可直接参考或改写的说话切入点）。
+②[主动行动] 采取行动改变局面：以 {{user}} 为行动主体，通过具体的肢体动作、交涉、追问、试探、协助或制止来主动掌握现场节奏，推动当前互动往前走一步。
+③[情绪拉扯] 态度层次与分寸感：围绕 {{user}} 与在场角色的关系氛围，提供带有微妙情绪张力的反应（如欲言又止、温柔安抚、保持距离、调侃化解、冷淡回避或默契配合），贴合当前关系阶段不越界。
+④[观察试探] 留心细节或旁敲侧击：让 {{user}} 留意环境、物品或对方神情中的破绽与细节，通过观察、提问或小动作试探出更多隐藏信息。
+⑤[转换节奏] 转移话题或切换场景：由 {{user}} 主动提出一个合理的提议、借口或日常动作（如递东西、起身离开、改变谈话地点、切入另一件待办事项），自然打破僵局或转入下一幕。
+⑥[破格选择] 出人意料的个人举动：在符合 {{user}} 既有设定与现场逻辑的前提下，做出一个跳出常规预期的举动或表态，试探在场角色的不同反应。
+
+生成规则：
+1. 每条提案控制在150字以内，内容具体鲜活、有画面感，方便玩家直接点选填入输入框作为 {{user}} 本轮的行动与说话参考。
+2. 六条提案均以 {{user}} 为核心行动与表达主体，明确写出 {{user}} 的姓名（或根据上文自然称呼），重点围绕“{{user}} 此刻可以做什么、怎么说、摆出什么态度”提供不同选择。
+3. 可以给出贴合情境的说话切入点或简短台词参考，但不要长篇大论把整场戏演完。
+4. 严格遵循“只写 {{user}} 的行动、神态与话语，不要提前替对方角色写出反应或揭晓最终结果”，把互动悬念留给下一轮正文。
+5. 六条提案在情绪温度、主动程度与互动策略上必须拉开明显差距（如顺应与反客为主、坦率与试探、升温与克制兼备），不得只是同一句话换六种说法。
+6. 严格遵守已建立的世界观、现场空间位置与人物关系阶段，不得强行制造脱离情境的浮夸举动或越界亲密行为。
+
+输出格式：严格按照以下格式输出六条提案：
+①[言语回应] {{user}}的具体说话/回应参考
+②[主动行动] {{user}}的具体行动方案
+③[情绪拉扯] {{user}}的情绪互动与姿态选择
+④[观察试探] {{user}}的观察或试探举动
+⑤[转换节奏] {{user}}切换话题或场景的行动
+⑥[破格选择] {{user}}出人意料的合理选择`;
+
+const MIX_PLOT_USER_TEMPLATE=`[剧情选项]
+①[言语回应] 扮演{{user}}接话：结合刚刚的对话与气氛，给 {{user}} 提供一个自然贴切的开口回应方向与语气神态参考，只写 {{user}} 说什么、怎么做，不提前写对方的反应。
+②[主动行动] 扮演{{user}}破局：以 {{user}} 为主体采取一项具体行动（如靠近、交涉、追问、查看物品、协助或制止），主动改变眼前局势，保留结果悬念。
+③[态度试探] 扮演{{user}}拉扯：从 {{user}} 的立场给出带有微妙情绪张力的互动姿态（如顺势拉近距离、故意装傻、克制回避、温柔试探或转换话题），贴合当前关系阶段。
+④[剧情延续] 顺势推进事件：不替 {{user}} 强行定调，而是梳理当前尚未完成的事项、人物博弈或现场自然演进的下一步事件，给故事一个扎实合理的推进切入口。
+⑤[暗流变量] 外部动向与转折：引入其他在场/场外人物的独立行动、新浮现的线索细节或合理的突发小插曲，打破单一对话僵局，拓展叙事空间。
+⑥[关系与远景] 氛围深化或转场：从人物关系的细微变化、场景时间推进或下一阶段计划切入，自然过渡到新的叙事节点。
+
+生成规则：
+1. 每条提案控制在180字以内，具体可执行，拒绝空泛口号。
+2. 前三条（①～③）固定为「扮演 {{user}} 参考」：以 {{user}} 为行动与说话主体，提供不同态度与策略的行动/台词切入点，不要提前写出其他角色的最终反应。
+3. 后三条（④～⑥）固定为「客观剧情推进」：以其他人物行动、外部事件、环境变化或叙事转场为主，不替 {{user}} 擅自决定内心与选择，方便玩家自由组合“自己怎么做 + 外部发生什么”。
+4. 所有提案均须明确写出人物姓名，严守既有世界观、人设性格与当前关系分寸，禁止OOC或凭空捏造设定。
+5. 六条提案切入点互不重复，且每一条都可以独立点选成立，也可以由玩家“1条{{user}}行动 + 1条外部剧情”混搭多选。
+
+输出格式：严格按照以下格式输出六条提案：
+①[言语回应] {{user}}的说话与回应参考
+②[主动行动] {{user}}的具体行动方案
+③[态度试探] {{user}}的情绪姿态与试探选择
+④[剧情延续] 客观事件与人物互动推进提案
+⑤[暗流变量] 其他人物动向或合理新变量提案
+⑥[关系与远景] 氛围深化或时间场景推进提案`;
+
+const BUILTIN_PRESET_MAP={
+  plot:{key:"plot",label:"剧情推进",pillLabel:"剧情推进（默认）",desc:"客观事件与群像走向，不替 user 做决定",template:DEFAULT_TEMPLATE},
+  user:{key:"user",label:"扮演 user",pillLabel:"扮演 user",desc:"替 user 提供说话/行动/态度参考",template:USER_RP_TEMPLATE},
+  mix:{key:"mix",label:"剧情+扮演混合",pillLabel:"剧情+扮演混合",desc:"前 3 条扮演 user 参考 + 后 3 条客观剧情走向",template:MIX_PLOT_USER_TEMPLATE}
+};
+
 function storageGet(key,fallback=null){
   try{const v=localStorage.getItem(key);return v===null?fallback:v}catch(e){return fallback}
 }
@@ -128,6 +190,9 @@ function storageRemove(key){
 }
 
 let choices=[],selected=[],generating=false,currentHistory=0,currentPage="main";
+let choicesFloor=null,inlineCollapsed=true,inlineMountedKey="",inlineHistoryFloor=null,inlineHistoryIdx=0;
+let stProseGenPending=false,stProseGenStopped=false,lastAutoGenSignature="",autoGenTimer=null;
+let syncArmedForCurrentGen=false,syncExtractedInThisGen=false,streamMaskScheduled=false;
 let generatingTemplate=false,lastTplTopic="",lastTplGenStatus="";
 let lastPresetScan={checked:false,presetName:"",candidates:[],activeId:"",message:""};
 let lastStatusText="等待生成...";
@@ -135,14 +200,33 @@ const DEFAULT_READ_FLOORS=10, DEFAULT_HISTORY_LIMIT=20, DEFAULT_HISTORY_FLOOR_GA
 
 function migrateLegacySettings(){
   const saved=storageGet(STORAGE.template);
-  if(saved===LEGACY_DEFAULT_TEMPLATE||saved===PREVIOUS_DEFAULT_TEMPLATE||saved===PREVIOUS_LENS_TEMPLATE){
-    storageSet(STORAGE.template,DEFAULT_TEMPLATE);
+  if(saved===LEGACY_DEFAULT_TEMPLATE||saved===PREVIOUS_DEFAULT_TEMPLATE||saved===PREVIOUS_LENS_TEMPLATE||saved===DEFAULT_TEMPLATE){
+    storageRemove(STORAGE.template);
+    storageRemove(STORAGE.templateMeta);
   }
   if(storageGet(STORAGE.entryModes)===null){
     const legacyMode=storageGet(STORAGE.entryMode);
     if(legacyMode==="bottom")storageSet(STORAGE.entryModes,JSON.stringify(["qr"]));
     else if(legacyMode==="both")storageSet(STORAGE.entryModes,JSON.stringify(["wand","qr"]));
     else if(legacyMode==="wand")storageSet(STORAGE.entryModes,JSON.stringify(["wand"]));
+  }
+  const legacyDisp=storageGet(STORAGE.displayMode);
+  if(legacyDisp){
+    if(legacyDisp==="inline"){
+      try{
+        const cur=JSON.parse(storageGet(STORAGE.entryModes,'["wand"]')||'["wand"]');
+        if(Array.isArray(cur)&&!cur.includes("box")){
+          cur.push("box");
+          storageSet(STORAGE.entryModes,JSON.stringify(cur));
+        }
+      }catch(e){}
+    }
+    storageRemove(STORAGE.displayMode);
+  }
+  if(storageGet(STORAGE.genTiming)===null){
+    const legacyAuto=storageGet(STORAGE.autoGenerate);
+    if(legacyAuto==="true")storageSet(STORAGE.genTiming,"after");
+    else if(legacyAuto==="false")storageSet(STORAGE.genTiming,"manual");
   }
 }
 migrateLegacySettings();
@@ -159,9 +243,51 @@ function getHistory(){try{return JSON.parse(storageGet(STORAGE.history,"[]")||"[
 function getHistoryLimit(){const n=Number(storageGet(STORAGE.historyLimit,DEFAULT_HISTORY_LIMIT));return Number.isFinite(n)&&n>0?n:DEFAULT_HISTORY_LIMIT}
 function getHistoryFloorGap(){const n=Number(storageGet(STORAGE.historyFloorGap,DEFAULT_HISTORY_FLOOR_GAP));return Number.isFinite(n)&&n>0?n:DEFAULT_HISTORY_FLOOR_GAP}
 function setHistory(h){const limit=getHistoryLimit();storageSet(STORAGE.history,JSON.stringify((Array.isArray(h)?h:[]).slice(0,limit)))}
-function getTemplate(){return storageGet(STORAGE.template)||DEFAULT_TEMPLATE}
+function getBuiltinPresetKey(){
+  const k=storageGet(STORAGE.builtinPreset,"plot");
+  return VALID_BUILTIN_PRESETS.includes(k)?k:"plot";
+}
+function getActiveBuiltinObj(){
+  return BUILTIN_PRESET_MAP[getBuiltinPresetKey()]||BUILTIN_PRESET_MAP.plot;
+}
+function hasCustomTemplateSaved(){
+  return Boolean((storageGet(STORAGE.template)||"").trim());
+}
+function findMatchingBuiltinKey(txt){
+  const norm=String(txt||"").replace(/\r/g,"").trim();
+  for(const k of VALID_BUILTIN_PRESETS){
+    if(BUILTIN_PRESET_MAP[k].template.replace(/\r/g,"").trim()===norm)return k;
+  }
+  return null;
+}
+function resetPresetScanHighlightOnBuiltin(){
+  lastPresetScan.activeId="";
+  if((lastPresetScan.candidates||[]).length>1){
+    lastPresetScan.message=`可点击下方标签重新载入预设${lastPresetScan.presetName?`「${lastPresetScan.presetName}」`:""}条目：`;
+  }else{
+    lastPresetScan.checked=false;
+    lastPresetScan.message="";
+  }
+}
+function selectBuiltinPreset(key){
+  const next=VALID_BUILTIN_PRESETS.includes(key)?key:"plot";
+  storageSet(STORAGE.builtinPreset,next);
+  storageRemove(STORAGE.template);
+  storageRemove(STORAGE.templateMeta);
+  resetPresetScanHighlightOnBuiltin();
+  if(typeof syncPromptInjectionState==="function")syncPromptInjectionState();
+  return BUILTIN_PRESET_MAP[next];
+}
+function getTemplate(){
+  const custom=storageGet(STORAGE.template);
+  if(custom&&custom.trim())return custom;
+  return getActiveBuiltinObj().template;
+}
 function getTemplateMeta(){
-  if(!storageGet(STORAGE.template))return {source:"default",label:""};
+  if(!hasCustomTemplateSaved()){
+    const b=getActiveBuiltinObj();
+    return {source:"default",label:b.label,presetKey:b.key};
+  }
   try{
     const m=JSON.parse(storageGet(STORAGE.templateMeta,"null")||"null");
     if(m&&typeof m==="object"&&m.source)return m;
@@ -171,14 +297,16 @@ function getTemplateMeta(){
 function setTemplate(v,meta={source:"manual",label:""}){
   storageSet(STORAGE.template,v);
   storageSet(STORAGE.templateMeta,JSON.stringify(meta||{source:"manual",label:""}));
+  if(typeof syncPromptInjectionState==="function")syncPromptInjectionState();
 }
 function clearCustomTemplate(){
   storageRemove(STORAGE.template);
   storageRemove(STORAGE.templateMeta);
+  if(typeof syncPromptInjectionState==="function")syncPromptInjectionState();
 }
 function formatTemplateSourceLabel(){
   const m=getTemplateMeta();
-  if(m.source==="default")return "插件内置默认模板";
+  if(m.source==="default")return `内置模板 · ${m.label||"剧情推进"}`;
   if(m.source==="preset")return `当前预设条目${m.label?`「${m.label}」`:""}`;
   if(m.source==="ai")return `智能生成模板${m.label?`（${m.label}）`:""}`;
   return "手动自定义模板";
@@ -194,12 +322,38 @@ function getEntryModes(){
   }catch(e){}
   return ["wand"];
 }
+function hasBoxEntry(){
+  return getEntryModes().includes("box");
+}
 function setEntryModes(modes){
+  const prevHadBox=hasBoxEntry();
   const valid=[...new Set((Array.isArray(modes)?modes:[]).filter(k=>VALID_ENTRY_MODES.includes(k)))];
   if(!valid.length)return false;
   storageSet(STORAGE.entryModes,JSON.stringify(valid));
+  if(!prevHadBox&&valid.includes("box")){
+    const curFloor=floorFromContext(getContextSafe());
+    if(getFloorHistoryRecords(curFloor).length>0)inlineCollapsed=false;
+  }
   syncEntries();
+  syncPromptInjectionState();
+  renderInlineBoxContent();
   return true;
+}
+function getGenTiming(){
+  const v=storageGet(STORAGE.genTiming,null);
+  if(VALID_GEN_TIMINGS.includes(v))return v;
+  return storageGet(STORAGE.autoGenerate,"false")==="true"?"after":"manual";
+}
+function setGenTiming(mode){
+  const next=VALID_GEN_TIMINGS.includes(mode)?mode:"manual";
+  storageSet(STORAGE.genTiming,next);
+  storageSet(STORAGE.autoGenerate,next==="manual"?"false":"true");
+  syncPromptInjectionState();
+  renderInlineBoxContent();
+  return next;
+}
+function getAutoGenerate(){
+  return getGenTiming()!=="manual";
 }
 function getReadFloors(){const n=Number(storageGet(STORAGE.readFloors,DEFAULT_READ_FLOORS));return Number.isFinite(n)&&n>0?n:DEFAULT_READ_FLOORS}
 function getApiProfiles(){try{return JSON.parse(storageGet(STORAGE.apiProfiles,"[]")||"[]")}catch(e){return []}}
@@ -348,6 +502,7 @@ function preserveEditedPluginSelections(oldValue,newValue){
     selected.splice(idx,1);
     pluginAnchors.delete(hit.id);
     if(document.querySelector("#scg-overlay")&&currentPage==="main")renderChoices();
+    renderInlineBoxContent();
   }else{
     selected[idx].content=updated;
   }
@@ -482,10 +637,10 @@ function unwrapOuterParens(str){
 function cleanGeneratedText(raw){
   let t=String(raw||"").replace(/\r/g,"");
   t=t.replace(/<think>[\s\S]*?<\/think>/gi,"").replace(/<thinking>[\s\S]*?<\/thinking>/gi,"");
-  const xmlWrap=t.match(/<(options|choices|story_options|action_options|plot_options|branches|剧情选项|行动选项)\b[^>]*>([\s\S]*?)<\/\1>/i);
+  const xmlWrap=t.match(/<(scg_choices|options|choices|story_options|action_options|plot_options|branches|剧情选项|行动选项)\b[^>]*>([\s\S]*?)<\/\1>/i);
   if(xmlWrap&&xmlWrap[2]?.trim())t=xmlWrap[2];
   t=t.replace(/<summary\b[^>]*>[\s\S]*?<\/summary>/gi,"\n");
-  t=t.replace(/<\/?(?:details|options|choices|story_options|action_options|plot_options|branches|剧情选项|行动选项|命运琥珀)\b[^>]*>/gi,"\n");
+  t=t.replace(/<\/?(?:scg_choices|details|options|choices|story_options|action_options|plot_options|branches|剧情选项|行动选项|命运琥珀)\b[^>]*>/gi,"\n");
   // 剥离独立成行的自定义 XML/HTML 包裹标签（防止如 </命运琥珀> 等自定义闭合标签拼入最后一条选项）
   t=t.replace(/(?:^|\n)\s*<\/?[\u4e00-\u9fa5a-zA-Z0-9_:-]{2,24}>\s*(?=\n|$)/g,"\n");
   t=t.replace(/```[a-zA-Z0-9_-]*\n?/g,"").replace(/```/g,"");
@@ -624,12 +779,12 @@ function buildSmartTemplateMetaPrompt(topic){
   const cleanTopic=String(topic||"").trim();
   const count=detectRequestedOptionCount(cleanTopic);
   const countCircles=Array.from({length:count},(_,i)=>CIRCLED_NUMS[i]||`${i+1}.`);
-  const asksUserFirst=/(?:第一人称|替我|替用户|主角行动|玩家行动|{{user}}行动|我能做什么)/.test(cleanTopic);
+  const asksUserFirst=/(?:第一人称|替我|替用户|主角行动|玩家行动|\{\{user\}\}行动|我能做什么)/.test(cleanTopic);
   const userBoundaryHint=asksUserFirst
     ? "用户希望从玩家/主角视角提供可直接采取的行动或回应方向，请在规则中明确选项围绕主角可执行的行动展开，但不要提前写死行动结果与他人的最终反应。"
     : "在规则中明确：涉及用户角色（{{user}}）时，不得擅自替用户角色决定行动、对白、内心或态度，应通过其他人物的行动、外部事件或等待回应的局面来提供可能性。";
 
-  return `你是一位资深的角色扮演与互动叙事提示词设计师。用户希望为酒馆（SillyTavern）「剧情选项生成器」插件定制一套**可长期复用**的剧情选项生成提示词模板。
+  return `你是一位资深的角色扮演与互动叙事提示词设计师。用户希望为酒馆（SillyTavern）「下一章（剧情选项生成器）」插件定制一套**可长期复用**的剧情选项生成提示词模板。
 
 用户的核心需求 / 风格类型：
 「${cleanTopic}」
@@ -673,8 +828,8 @@ async function generateSmartTemplate(){
   // 若大文本框内容等于已保存的自定义模板，则绝不误当成主题词覆盖。
   if(!topic&&ta){
     const rawTa=ta.value.trim();
-    const savedTa=(storageGet(STORAGE.template)||"").trim();
-    const looksLikeShortTopic=rawTa.length>0&&rawTa!==savedTa&&rawTa.length<=160&&![...rawTa.matchAll(new RegExp(NUMBERED_BRACKET_OPTION_RE.source,"gim"))].slice(1).length&&!/生成规则|输出格式|<options|<branches/i.test(rawTa);
+    const savedTa=getTemplate().trim();
+    const looksLikeShortTopic=rawTa.length>0&&rawTa!==savedTa&&!findMatchingBuiltinKey(rawTa)&&rawTa.length<=160&&![...rawTa.matchAll(new RegExp(NUMBERED_BRACKET_OPTION_RE.source,"gim"))].slice(1).length&&!/生成规则|输出格式|<options|<branches/i.test(rawTa);
     if(looksLikeShortTopic){
       topic=rawTa;
       if(topicInput)topicInput.value=topic;
@@ -699,13 +854,14 @@ async function generateSmartTemplate(){
       btn.disabled=generatingTemplate;
       btn.innerHTML=generatingTemplate
         ?`<i class="fa-solid fa-arrows-rotate fa-spin"></i><span>生成中…</span>`
-        :`<i class="fa-solid fa-wand-magic-sparkles"></i><span>生成提示词</span>`;
+        :`<i class="fa-solid fa-feather-pointed"></i><span>生成提示词</span>`;
     }
     if(st){
       st.hidden=!lastTplGenStatus;
       st.textContent=lastTplGenStatus;
     }
     if(src)src.textContent=formatTemplateSourceLabel();
+    refreshBuiltinTplPillsDom();
     refreshScrollContainer();
     requestAnimationFrame(refreshScrollContainer);
   };
@@ -728,6 +884,7 @@ async function generateSmartTemplate(){
     showToast("智能生成提示词失败",4000);
   }finally{
     generatingTemplate=false;
+    syncPromptInjectionState();
     syncTplGenUi();
   }
 }
@@ -1055,7 +1212,8 @@ async function collectActivePresetData(){
 
   if(!oai||!Array.isArray(oai.prompts)||!oai.prompts.length){
     try{
-      const mod=await import("/scripts/openai.js");
+      const dynImport=new Function("p","return import(p)");
+      const mod=await dynImport("/scripts/openai.js");
       if(mod?.oai_settings&&Array.isArray(mod.oai_settings.prompts)){
         oai=mod.oai_settings;
         if(!presetName&&typeof oai.preset_settings_openai==="string")presetName=oai.preset_settings_openai.trim();
@@ -1200,6 +1358,7 @@ function applyExtractedPresetCandidate(cand,presetName,allCandidates,announceToa
   if(ta)ta.value=cand.content;
   const src=document.querySelector("#scg-tpl-source-text");
   if(src)src.textContent=formatTemplateSourceLabel();
+  refreshBuiltinTplPillsDom();
 
   const extraNote=cand.isSubBlock?"（已自动解包提取选项模块）":(!cand.enabled?"（预设内当前未启用）":"");
   const multiNote=allCandidates.length>1?` · 共检测到 ${allCandidates.length} 个相关条目，可点击下方标签切换`:"";
@@ -1243,36 +1402,118 @@ function renderPresetScanResult(){
   requestAnimationFrame(refreshScrollContainer);
 }
 
-function saveHistory(){
+function getCurrentChatKey(ctx){
+  try{
+    const c=ctx||getContextSafe();
+    const raw=c?.chatId||c?.groupId||(c?.characterId!=null?`char_${c.characterId}`:"")||(window.this_chid!=null?`chid_${window.this_chid}`:"");
+    return String(raw||"").trim();
+  }catch(e){
+    return "";
+  }
+}
+function getCurrentSwipeKey(ctx,floor){
+  try{
+    const chat=Array.isArray(ctx?.chat)?ctx.chat:(Array.isArray(window.chat)?window.chat:[]);
+    const idx=(typeof floor==="number"&&floor>=1)?floor-1:chat.length-1;
+    const msg=chat[idx];
+    if(msg&&Number.isInteger(msg.swipe_id))return msg.swipe_id;
+  }catch(e){}
+  return null;
+}
+function getFloorHistoryRecords(floor,preferCurrentSwipe=true){
   const h=getHistory();
-  const floor=floorFromContext(getContextSafe());
-  h.unshift({time:new Date().toLocaleString(),floor,choices:choices.map(x=>({...x}))});
+  if(floor==null){
+    return choices.length?[{time:"",floor:null,choices}]:[];
+  }
+  const ctx=getContextSafe();
+  const curChatKey=getCurrentChatKey(ctx);
+  const allFloor=h.filter(r=>{
+    if(!r||r.floor!==floor||!Array.isArray(r.choices)||!r.choices.length)return false;
+    if(r.chatKey&&curChatKey&&r.chatKey!==curChatKey)return false;
+    return true;
+  });
+  if(!preferCurrentSwipe||!allFloor.length)return allFloor;
+  const curSwipe=getCurrentSwipeKey(ctx,floor);
+  if(curSwipe==null)return allFloor;
+  // 若当前楼层记录带有 swipeId，优先展示属于当前这一个 Swipe 分支的选项记录；若当前 Swipe 尚未单独生成过，则返回空以便用户按需为新 Swipe 生成（旧记录仍在全局历史中完整保留，切回原 Swipe 自动恢复！）
+  const hasAnySwipeTagged=allFloor.some(r=>Number.isInteger(r.swipeId));
+  if(!hasAnySwipeTagged)return allFloor;
+  return allFloor.filter(r=>r.swipeId===curSwipe||r.swipeId==null);
+}
+function saveHistory(explicitFloor){
+  const ctx=getContextSafe();
+  const h=getHistory();
+  const floor=explicitFloor!==undefined?explicitFloor:floorFromContext(ctx);
+  const swipeId=getCurrentSwipeKey(ctx,floor);
+  const chatKey=getCurrentChatKey(ctx);
+  h.unshift({time:new Date().toLocaleString(),chatKey,floor,swipeId,choices:choices.map(x=>({...x}))});
   while(h.length>getHistoryLimit())h.pop();
   setHistory(h);
+}
+function pruneOrphanedTopFloorHistory(){
+  const ctx=getContextSafe();
+  const currentMaxFloor=floorFromContext(ctx);
+  if(typeof currentMaxFloor!=="number")return;
+  const curChatKey=getCurrentChatKey(ctx);
+  const h=getHistory();
+  if(!h.length)return;
+  // 当用户在当前聊天删除了最新楼层（导致总楼层数变小）时，仅归档属于当前聊天的悬空高楼层记录，绝不误伤其他角色卡的高楼层历史记录！
+  let changed=false;
+  for(const item of h){
+    const sameChat=!item?.chatKey||!curChatKey||item.chatKey===curChatKey;
+    if(sameChat&&typeof item?.floor==="number"&&item.floor>currentMaxFloor){
+      item.floor=null;
+      item.time=(item.time||"")+(/（已删楼层）/.test(item.time||"")?"":"（已删楼层）");
+      changed=true;
+    }
+  }
+  if(changed)setHistory(h);
+  if(typeof choicesFloor==="number"&&choicesFloor>currentMaxFloor){
+    const latestHere=getFloorHistoryRecords(currentMaxFloor,true)[0];
+    if(latestHere){
+      choices=latestHere.choices.map(x=>({...x}));
+      choicesFloor=currentMaxFloor;
+    }else{
+      choices=[];
+      choicesFloor=null;
+    }
+  }
 }
 function maybeClearOldHistory(currentFloor){
   if(currentFloor==null)return;
   const h=getHistory();if(!h.length)return;
-  const lastFloor=h[0].floor;
+  const curChatKey=getCurrentChatKey(getContextSafe());
+  const refRec=curChatKey?h.find(r=>!r?.chatKey||r.chatKey===curChatKey):h[0];
+  const lastFloor=refRec?.floor;
   if(typeof lastFloor==="number"&&Math.abs(currentFloor-lastFloor)>getHistoryFloorGap()){
-    storageRemove(STORAGE.history);
+    const remaining=curChatKey?h.filter(r=>r?.chatKey&&r.chatKey!==curChatKey):[];
+    if(remaining.length)setHistory(remaining);
+    else storageRemove(STORAGE.history);
     currentHistory=0;
+    inlineHistoryIdx=0;
     clearPluginSelectionsFromInput();
     choices=[];
+    choicesFloor=null;
   }
 }
 
 function escapeHtml(s){return String(s).replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[m]))}
 
 function renderChoiceList(boxId,list=choices){
-  const box=document.querySelector(boxId);if(!box)return;box.innerHTML="";
+  const box=typeof boxId==="string"?document.querySelector(boxId):boxId;
+  if(!box)return;
+  box.innerHTML="";
   list.forEach((item,i)=>{
     const b=document.createElement("button");
     const on=selected.some(x=>x.id===item.id);
     b.type="button";
     b.className="scg-option"+(on?" scg-selected-option":"");
     b.innerHTML=`<div class="scg-option-head">${on?"✓ ":""}${i+1} <span>${escapeHtml(item.label)}</span></div><div class="scg-option-content">${escapeHtml(item.content||"")}</div>`;
-    b.onclick=()=>{togglePluginSelection(item);renderPage()};
+    b.onclick=()=>{
+      togglePluginSelection(item);
+      if(document.querySelector("#scg-overlay"))renderPage();
+      renderInlineBoxContent();
+    };
     box.appendChild(b);
   });
 }
@@ -1304,12 +1545,46 @@ function historyPage(){
   <div class="scg-history-actions"><button id="scg-delete-one" type="button">删除当前记录</button><button id="scg-clear-all" type="button">清空全部记录</button></div>
   <div id="scg-history-list"></div></div>`;
 }
+function refreshBuiltinTplPillsDom(){
+  const isCustom=hasCustomTemplateSaved();
+  const activeKey=getBuiltinPresetKey();
+  document.querySelectorAll("#scg-builtin-tpl-checks [data-builtin-tpl]").forEach(btn=>{
+    const key=btn.dataset.builtinTpl;
+    const isActive=!isCustom&&key===activeKey;
+    const isBaseSelected=isCustom&&key===activeKey;
+    btn.classList.toggle("is-on",isActive);
+    btn.classList.toggle("is-base",isBaseSelected);
+    btn.setAttribute("aria-pressed",String(isActive));
+    const dot=btn.querySelector(".scg-builtin-dot");
+    if(dot)dot.textContent=isActive?"✓":"";
+  });
+}
+
 function templatePage(){
   const genBtnHtml=generatingTemplate
     ?`<i class="fa-solid fa-arrows-rotate fa-spin"></i><span>生成中…</span>`
-    :`<i class="fa-solid fa-wand-magic-sparkles"></i><span>生成提示词</span>`;
+    :`<i class="fa-solid fa-feather-pointed"></i><span>生成提示词</span>`;
+  const isCustom=hasCustomTemplateSaved();
+  const activeKey=getBuiltinPresetKey();
+  const presetItems=VALID_BUILTIN_PRESETS.map(k=>BUILTIN_PRESET_MAP[k]);
   return `<div class="scg-page"><div class="scg-page-head"><button class="scg-back" type="button">← 返回</button><b>提示词模板</b></div>
-  <div class="scg-tpl-tools">
+  <div class="scg-field scg-builtin-tpl-field">
+    <span>内置默认模板（点击切换并载入下方编辑框）</span>
+    <div class="scg-builtin-tpl-checks" id="scg-builtin-tpl-checks">${presetItems.map(it=>{
+      const on=!isCustom&&activeKey===it.key;
+      const base=isCustom&&activeKey===it.key;
+      return `<button type="button" class="scg-builtin-pill${on?" is-on":""}${base?" is-base":""}" data-builtin-tpl="${it.key}" aria-pressed="${on}" title="${escapeHtml(it.desc)}"><span class="scg-builtin-dot">${on?"✓":""}</span><span class="scg-builtin-label">${escapeHtml(it.pillLabel)}</span></button>`;
+    }).join("")}</div>
+  </div>
+  <div class="scg-tpl-source"><span class="scg-tpl-source-badge">当前生效：<strong id="scg-tpl-source-text">${escapeHtml(formatTemplateSourceLabel())}</strong></span></div>
+  <textarea id="scg-template" spellcheck="false" placeholder="在此直接查看、修改或粘贴自定义提示词模板，修改后点击「保存模板」即可生效…"></textarea>
+  <div class="scg-row scg-tpl-action-row"><button id="scg-save-template" class="scg-btn-primary" type="button">保存模板</button><button id="scg-default-template" type="button">恢复默认</button><button id="scg-clear-template-input" type="button">清空输入框</button></div>
+  <div class="scg-tpl-tools scg-tpl-tools-bottom">
+    <div class="scg-preset-box">
+      <span class="scg-sub-label">读取当前预设</span>
+      <button id="scg-extract-preset" type="button"><i class="fa-solid fa-file-import"></i><span>读取当前预设的剧情选项条目</span></button>
+      <div id="scg-preset-result" class="scg-preset-result" ${lastPresetScan.checked?"":"hidden"}></div>
+    </div>
     <div class="scg-field" style="margin:0!important">
       <span>智能生成提示词（输入想要的题材、风格或数量要求）</span>
       <div class="scg-tpl-gen-row">
@@ -1318,26 +1593,41 @@ function templatePage(){
       </div>
       <div id="scg-tpl-gen-status" class="scg-tpl-gen-status" ${lastTplGenStatus?"":"hidden"}>${escapeHtml(lastTplGenStatus)}</div>
     </div>
-    <div class="scg-preset-box">
-      <button id="scg-extract-preset" type="button"><i class="fa-solid fa-file-import"></i><span>读取当前预设的剧情选项条目</span></button>
-      <div id="scg-preset-result" class="scg-preset-result" ${lastPresetScan.checked?"":"hidden"}></div>
-    </div>
   </div>
-  <div class="scg-tpl-source"><span>当前生效：<strong id="scg-tpl-source-text">${escapeHtml(formatTemplateSourceLabel())}</strong></span></div>
-  <textarea id="scg-template" spellcheck="false" placeholder="留空则使用插件内置默认模板；也可通过上方智能生成、读取当前预设，或在此直接输入自定义模板。"></textarea>
-  <div class="scg-row" style="margin-top:7px"><button id="scg-save-template" type="button">保存模板</button><button id="scg-default-template" type="button">恢复默认</button></div>
-  <div class="scg-note"><b>说明</b><br>• <b>智能生成</b>与<b>读取预设</b>均相当于填入并保存一套自定义模板，不会覆盖内置默认模板；点击「恢复默认」可随时切回内置模板。<br>• 手动编写模板时，建议让 AI 按 <code>①[类型] 具体选项内容</code> 逐条输出，插件也兼容预设常见的 <code>1.</code> / <code>A.</code> / <code>&lt;options&gt;</code> 等格式。</div></div>`;
+  <div class="scg-note"><b>说明</b><br>• 点击上方三套<b>内置默认模板</b>可直接切换生成侧重点，并把完整提示词载入编辑框；你可以在此基础上随意改字并点<b>「保存模板」</b>。<br>• <b>「恢复默认」</b>会放弃自定义修改，重置回上方当前选中的内置模板原文；<b>「清空输入框」</b>仅清空编辑框便于重新手写或粘贴（未点保存前不会覆盖已生效模板）。</div></div>`;
 }
 function basicPage(){
   const mode=getApiMode(),ps=getApiProfiles(),active=getActiveApi();
   const current=mode==="secondary"&&ps[active]?`secondary:${active}`:"main";
   const entryModes=getEntryModes();
+  const boxOn=entryModes.includes("box");
+  const genTiming=getGenTiming();
   const entriesMeta=[
     {key:"wand",label:"魔棒"},
     {key:"qr",label:"快捷栏"},
-    {key:"float",label:"悬浮球"}
+    {key:"float",label:"悬浮球"},
+    {key:"box",label:"选项盒"}
   ];
-  return `<div class="scg-page"><div class="scg-page-head"><button class="scg-back" type="button">← 返回</button><b>基本设置</b></div><div class="scg-section-title">剧情选项生成 API</div><label class="scg-field"><span>选择生成 API</span><select id="scg-api-mode-select"><option value="main" ${current==="main"?"selected":""}>SillyTavern 默认主 API</option>${ps.map((x,i)=>`<option value="secondary:${i}" ${current===`secondary:${i}`?"selected":""}>${escapeHtml(x.name||`副API ${i+1}`)}</option>`).join("")}</select></label><div class="scg-note">默认使用酒馆当前主 API。选择已保存的副 API 后，剧情选项生成与智能提示词生成均会发送到该副 API。</div><div class="scg-field"><span>插件入口显示位置（可单选或多选，至少保留一项）</span><div class="scg-entry-checks" id="scg-entry-checks">${entriesMeta.map(it=>{const on=entryModes.includes(it.key);return `<button type="button" class="scg-entry-check${on?" is-on":""}" data-entry="${it.key}" aria-pressed="${on}"><span class="scg-entry-box">${on?"✓":""}</span><span class="scg-entry-label">${it.label}</span></button>`}).join("")}</div></div><div class="scg-note">快捷栏位于聊天输入框正上方；悬浮球可任意拖动，拖到屏幕左右边缘时会自动贴边吸附，停在其他位置则保持原位不吸附。</div><label class="scg-field"><span>默认读取剧情楼层数</span><select id="scg-read-floors">${[1,2,3,4,5,6,7,8,9,10,15,20,30,40,50,60,80,100].map(n=>`<option value="${n}" ${getReadFloors()===n?"selected":""}>${n} 层</option>`).join("")}</select></label><label class="scg-field"><span>历史记录保留条数</span><select id="scg-history-limit">${[5,10,20,50,100,200,500].map(n=>`<option value="${n}" ${getHistoryLimit()===n?"selected":""}>${n} 条</option>`).join("")}</select></label><label class="scg-field"><span>历史记录跨多少层自动清空</span><select id="scg-history-floor-gap">${[1,2,3,4,5,6,7,8,9,10,15,20,30,40,50,60,80,100].map(n=>`<option value="${n}" ${getHistoryFloorGap()===n?"selected":""}>${n} 层</option>`).join("")}</select></label><div class="scg-note">默认 10 层。当前生成剧情选项的楼层与上一条历史记录的楼层差距超过此数值时，会自动清空旧历史记录。</div></div>`;
+  return `<div class="scg-page"><div class="scg-page-head"><button class="scg-back" type="button">← 返回</button><b>基本设置</b></div>
+  <div class="scg-section-title">剧情选项生成 API</div>
+  <label class="scg-field"><span>选择生成 API</span><select id="scg-api-mode-select"><option value="main" ${current==="main"?"selected":""}>SillyTavern 默认主 API</option>${ps.map((x,i)=>`<option value="secondary:${i}" ${current===`secondary:${i}`?"selected":""}>${escapeHtml(x.name||`副API ${i+1}`)}</option>`).join("")}</select></label>
+  <div class="scg-note">默认使用酒馆当前主 API。选择已保存的副 API 后，剧情选项生成与智能提示词生成均会发送到该副 API。</div>
+  <div class="scg-section-title">插件入口与选项盒</div>
+  <div class="scg-field"><span>插件入口显示位置（可单选或多选，至少保留一项）</span><div class="scg-entry-checks" id="scg-entry-checks">${entriesMeta.map(it=>{const on=entryModes.includes(it.key);return `<button type="button" class="scg-entry-check${on?" is-on":""}" data-entry="${it.key}" aria-pressed="${on}"><span class="scg-entry-box">${on?"✓":""}</span><span class="scg-entry-label">${it.label}</span></button>`}).join("")}</div></div>
+  <div class="scg-note">快捷栏位于聊天输入框正上方；悬浮球拖到左右边缘自动贴边吸附；选项盒内嵌在最新一层 AI 回复底部（支持只勾选「选项盒」，可通过盒内右上角齿轮进入设置）。</div>
+  <div id="scg-autogen-wrap" ${boxOn?"":"hidden"}>
+    <div class="scg-field"><span>选项生成时机（仅在启用选项盒时生效）</span><div class="scg-trio-checks" id="scg-autogen-checks">
+      <button type="button" class="scg-entry-check${genTiming==="manual"?" is-on":""}" data-timing="manual" aria-pressed="${genTiming==="manual"}"><span class="scg-entry-box">${genTiming==="manual"?"✓":""}</span><span class="scg-entry-label">手动按需生成</span></button>
+      <button type="button" class="scg-entry-check${genTiming==="after"?" is-on":""}" data-timing="after" aria-pressed="${genTiming==="after"}"><span class="scg-entry-box">${genTiming==="after"?"✓":""}</span><span class="scg-entry-label">正文后自动生成（可走副API）</span></button>
+      <button type="button" class="scg-entry-check${genTiming==="sync"?" is-on":""}" data-timing="sync" aria-pressed="${genTiming==="sync"}"><span class="scg-entry-box">${genTiming==="sync"?"✓":""}</span><span class="scg-entry-label">随正文同步直出（0等待 · 走主API）</span></button>
+    </div></div>
+    <div class="scg-note">• <b>手动按需生成</b>：默认省额度模式，仅在你点击生成/重Roll时才调用 API。<br>• <b>正文后自动生成</b>：正文落笔后自动发起独立请求生成选项，支持走便宜快速的<b>副 API</b>。<br>• <b>随正文同步直出（0等待）</b>：在主模型生成正文时同请求顺带输出选项，正文结束瞬间自动剥离进选项盒并清理聊天记录，<b>不污染正文存档</b>（重Roll单刷时仍可走副 API）。</div>
+  </div>
+  <div class="scg-section-title">读取与历史记录</div>
+  <label class="scg-field"><span>默认读取剧情楼层数</span><select id="scg-read-floors">${[1,2,3,4,5,6,7,8,9,10,15,20,30,40,50,60,80,100].map(n=>`<option value="${n}" ${getReadFloors()===n?"selected":""}>${n} 层</option>`).join("")}</select></label>
+  <label class="scg-field"><span>历史记录保留条数</span><select id="scg-history-limit">${[5,10,20,50,100,200,500].map(n=>`<option value="${n}" ${getHistoryLimit()===n?"selected":""}>${n} 条</option>`).join("")}</select></label>
+  <label class="scg-field"><span>历史记录跨多少层自动清空</span><select id="scg-history-floor-gap">${[1,2,3,4,5,6,7,8,9,10,15,20,30,40,50,60,80,100].map(n=>`<option value="${n}" ${getHistoryFloorGap()===n?"selected":""}>${n} 层</option>`).join("")}</select></label>
+  <div class="scg-note">默认 10 层。当前生成剧情选项的楼层与上一条历史记录的楼层差距超过此数值时，会自动清空旧历史记录。</div></div>`;
 }
 function apiPage(draftProfiles){
   const ps=Array.isArray(draftProfiles)?draftProfiles:getApiProfiles();
@@ -1359,10 +1649,11 @@ function mainPage(){
 }
 
 function applyTheme(){
-  const p=document.querySelector("#scg-panel"),o=document.querySelector("#scg-overlay"),b=document.querySelector("#scg-float-ball"),t=getTheme();
+  const p=document.querySelector("#scg-panel"),o=document.querySelector("#scg-overlay"),b=document.querySelector("#scg-float-ball"),ib=document.querySelector("#scg-inline-box"),t=getTheme();
   if(p)p.dataset.theme=t;
   if(o)o.dataset.theme=t;
   if(b)b.dataset.theme=t;
+  if(ib)ib.dataset.theme=t;
   document.querySelectorAll(".scg-theme-list button").forEach(btn=>btn.classList.toggle("active",btn.dataset.theme===t));
 }
 
@@ -1458,8 +1749,28 @@ function bindPage(){
     const ta=document.querySelector("#scg-template");
     const topicInput=document.querySelector("#scg-tpl-topic");
     const srcText=document.querySelector("#scg-tpl-source-text");
-    const savedTemplate=storageGet(STORAGE.template);
-    ta.value=savedTemplate||"";
+    // 直接在编辑框内展示当前生效的完整提示词（无论是内置默认模板还是用户自定义模板），方便用户直接查阅或在其基础上微调！
+    ta.value=getTemplate();
+
+    document.querySelectorAll("#scg-builtin-tpl-checks [data-builtin-tpl]").forEach(btn=>{
+      btn.onclick=()=>{
+        const targetKey=btn.dataset.builtinTpl;
+        const targetObj=BUILTIN_PRESET_MAP[targetKey];
+        if(!targetObj)return;
+        const curText=(ta.value||"").trim();
+        const isCurrentBuiltin=Boolean(findMatchingBuiltinKey(curText));
+        if(curText&&!isCurrentBuiltin){
+          const ok=window.confirm(`当前编辑框内有自定义提示词内容，切换为内置「${targetObj.label}」模板将覆盖编辑框并切换生效模板，确定继续吗？`);
+          if(!ok)return;
+        }
+        const applied=selectBuiltinPreset(targetKey);
+        ta.value=applied.template;
+        if(srcText)srcText.textContent=formatTemplateSourceLabel();
+        refreshBuiltinTplPillsDom();
+        renderPresetScanResult();
+        showToast(`已切换为内置模板：${applied.label}`,2400);
+      };
+    });
 
     if(topicInput){
       topicInput.addEventListener("input",()=>{lastTplTopic=topicInput.value});
@@ -1473,28 +1784,42 @@ function bindPage(){
 
     document.querySelector("#scg-save-template").onclick=()=>{
       const v=ta.value.trim();
-      if(v){
-        const prevMeta=getTemplateMeta();
-        // 若用户未大改刚提取/生成的模板则保留来源标签，否则记为手动自定义模板
-        const keepMeta=(prevMeta.source==="preset"||prevMeta.source==="ai")&&storageGet(STORAGE.template)===ta.value;
-        setTemplate(ta.value,keepMeta?prevMeta:{source:"manual",label:""});
-        if(srcText)srcText.textContent=formatTemplateSourceLabel();
-        showToast("提示词模板已保存");
-      }else{
-        clearCustomTemplate();
-        lastPresetScan.activeId="";
-        if(srcText)srcText.textContent=formatTemplateSourceLabel();
-        renderPresetScanResult();
-        showToast("已清除自定义模板，将使用内置默认模板");
+      if(!v){
+        showToast("提示词内容为空，如需重置回内置默认模板请点击「恢复默认」",3200);
+        ta.focus();
+        return;
       }
+      const matchedBuiltin=findMatchingBuiltinKey(v);
+      if(matchedBuiltin){
+        const applied=selectBuiltinPreset(matchedBuiltin);
+        ta.value=applied.template;
+        if(srcText)srcText.textContent=formatTemplateSourceLabel();
+        refreshBuiltinTplPillsDom();
+        renderPresetScanResult();
+        showToast(`已保存并启用内置模板：${applied.label}`,2400);
+        return;
+      }
+      const prevMeta=getTemplateMeta();
+      const keepMeta=(prevMeta.source==="preset"||prevMeta.source==="ai")&&String(storageGet(STORAGE.template)||"").replace(/\r/g,"")===ta.value.replace(/\r/g,"");
+      setTemplate(ta.value,keepMeta?prevMeta:{source:"manual",label:""});
+      if(srcText)srcText.textContent=formatTemplateSourceLabel();
+      refreshBuiltinTplPillsDom();
+      showToast("自定义提示词模板已保存并生效");
     };
     document.querySelector("#scg-default-template").onclick=()=>{
       clearCustomTemplate();
-      ta.value="";
-      lastPresetScan.activeId="";
+      const activeBuilt=getActiveBuiltinObj();
+      ta.value=activeBuilt.template;
+      resetPresetScanHighlightOnBuiltin();
       if(srcText)srcText.textContent=formatTemplateSourceLabel();
+      refreshBuiltinTplPillsDom();
       renderPresetScanResult();
-      showToast("已恢复内置默认模板");
+      showToast(`已恢复内置默认模板（${activeBuilt.label}）`,2500);
+    };
+    document.querySelector("#scg-clear-template-input").onclick=()=>{
+      ta.value="";
+      ta.focus();
+      showToast("已清空编辑框（未点击保存前不会影响当前生效模板）",2400);
     };
   }
 
@@ -1514,8 +1839,8 @@ function bindPage(){
         if(getApiProfiles()[i]){storageSet(STORAGE.activeApi,String(i));setApiMode("secondary")}
       }
     });
-    const entryLabelMap={wand:"魔棒",qr:"快捷栏",float:"悬浮球"};
-    document.querySelectorAll(".scg-entry-check").forEach(btn=>{
+    const entryLabelMap={wand:"魔棒",qr:"快捷栏",float:"悬浮球",box:"选项盒"};
+    document.querySelectorAll("#scg-entry-checks .scg-entry-check").forEach(btn=>{
       btn.onclick=()=>{
         const key=btn.dataset.entry;
         const cur=getEntryModes();
@@ -1526,14 +1851,36 @@ function bindPage(){
         }
         const next=has?cur.filter(k=>k!==key):VALID_ENTRY_MODES.filter(k=>cur.includes(k)||k===key);
         setEntryModes(next);
-        document.querySelectorAll(".scg-entry-check").forEach(b=>{
+        document.querySelectorAll("#scg-entry-checks .scg-entry-check").forEach(b=>{
           const on=next.includes(b.dataset.entry);
           b.classList.toggle("is-on",on);
           b.setAttribute("aria-pressed",String(on));
           const box=b.querySelector(".scg-entry-box");
           if(box)box.textContent=on?"✓":"";
         });
+        const autoWrap=document.querySelector("#scg-autogen-wrap");
+        if(autoWrap)autoWrap.hidden=!next.includes("box");
+        refreshScrollContainer();
+        requestAnimationFrame(refreshScrollContainer);
         showToast("当前启用入口："+next.map(k=>entryLabelMap[k]).join("、"),2400);
+      };
+    });
+    document.querySelectorAll("#scg-autogen-checks [data-timing]").forEach(btn=>{
+      btn.onclick=()=>{
+        const next=setGenTiming(btn.dataset.timing);
+        document.querySelectorAll("#scg-autogen-checks [data-timing]").forEach(b=>{
+          const on=b.dataset.timing===next;
+          b.classList.toggle("is-on",on);
+          b.setAttribute("aria-pressed",String(on));
+          const box=b.querySelector(".scg-entry-box");
+          if(box)box.textContent=on?"✓":"";
+        });
+        const tipMap={
+          manual:"已切换为：手动按需生成（省额度）",
+          after:"已开启：正文完成后自动请求生成选项",
+          sync:"已开启：随正文同请求同步直出（0等待 · 自动剥离入盒）"
+        };
+        showToast(tipMap[next]||"设置已更新",2800);
       };
     });
     const rf=document.querySelector("#scg-read-floors");
@@ -1631,18 +1978,35 @@ function bindPage(){
     });
     document.querySelector("#scg-delete-one")?.addEventListener("click",()=>{
       const a=getHistory();if(!a.length)return;
+      const removed=a[currentHistory];
       a.splice(currentHistory,1);
       setHistory(a);
       currentHistory=Math.max(0,Math.min(currentHistory,a.length-1));
+      // 若删除的恰好是主界面当前展示的那批选项，自动回退到最新剩余记录或清空
+      if(removed&&Array.isArray(removed.choices)&&choices.length&&removed.choices[0]?.id===choices[0]?.id){
+        if(a[0]?.choices?.length){
+          choices=a[0].choices.map(x=>({...x}));
+          choicesFloor=a[0].floor??null;
+          lastStatusText=`已载入历史选项（共 ${choices.length} 项）`;
+        }else{
+          choices=[];
+          choicesFloor=null;
+          lastStatusText="等待生成...";
+        }
+      }
       renderPage();
+      renderInlineBoxContent();
     });
     document.querySelector("#scg-clear-all")?.addEventListener("click",()=>{
       storageRemove(STORAGE.history);
       currentHistory=0;
+      inlineHistoryIdx=0;
       choices=[];
+      choicesFloor=null;
       lastStatusText="等待生成...";
       clearPluginSelectionsFromInput();
       renderPage();
+      renderInlineBoxContent();
     });
   }
 }
@@ -1784,24 +2148,273 @@ async function generateViaSecondary(ctx,prompt){
 }
 async function generateViaMain(ctx,prompt){
   if(!ctx)throw new Error("未获取到酒馆上下文，请稍候重试");
-  if(typeof ctx.generateRaw==="function"){
-    return await ctx.generateRaw({prompt});
+  // 发起插件自身的静默主 API 请求前，临时清空同步注入提示词，结束后立即恢复，防止嵌套重复注入
+  clearSyncExtensionPrompt(ctx);
+  try{
+    if(typeof ctx.generateRaw==="function"){
+      return await ctx.generateRaw({prompt});
+    }
+    if(typeof ctx.generateQuietPrompt==="function"){
+      return await ctx.generateQuietPrompt({quietPrompt:prompt});
+    }
+    throw new Error("当前酒馆环境未提供主 API 生成接口，请切换为副 API");
+  }finally{
+    syncPromptInjectionState();
   }
-  if(typeof ctx.generateQuietPrompt==="function"){
-    return await ctx.generateQuietPrompt({quietPrompt:prompt});
-  }
-  throw new Error("当前酒馆环境未提供主 API 生成接口，请切换为副 API");
 }
 
-async function generateChoices(){
+/* ==================== 第 3 档：随正文同请求同步直出（0 等待 · 自动剥离不污染正文） ==================== */
+function isSyncDirectActive(){
+  return hasBoxEntry()&&getGenTiming()==="sync";
+}
+
+function buildSameRequestSyncPrompt(ctx){
+  const rawTemplate=getTemplate();
+  const resolved=resolveTemplateMacros(rawTemplate,ctx);
+  const n=getExpectedCount(rawTemplate);
+  const hasOTagFormat=/[\[【〔]\s*O\d+\s*[\]】〕]/i.test(rawTemplate);
+  const hasBracketFormat=(rawTemplate.match(/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*{1,2})?(?:[①②③④⑤⑥⑦⑧⑨⑩]|[ⅠⅡⅢⅣⅤⅥⅦⅧ]|\d{1,2}[.、)）]|[A-J][.、)）])\s*(?:\*{1,2})?\s*[\[【][^\]】]{1,14}[\]】]/g)||[]).length>=2;
+  const hasLetterFormat=/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*{1,2})?[A-J][.、)）]\s*\S/.test(rawTemplate)||/A-F\s*的编号/.test(rawTemplate);
+  const formatLine=hasOTagFormat
+    ?`在 <scg_choices> 与 </scg_choices> 之间严格按 〔O1〕～〔O${n}〕 逐行输出 ${n} 个具体选项（将空括号替换为真实描述）。`
+    :hasBracketFormat
+      ?`在 <scg_choices> 与 </scg_choices> 之间严格按上述模板的编号与 [类型] 标签逐行输出 ${n} 个选项。`
+      :hasLetterFormat
+        ?`在 <scg_choices> 与 </scg_choices> 之间严格按 A～${String.fromCharCode(64+Math.min(10,n))} 编号逐行输出 ${n} 个选项（如“A. 简短签名｜具体行动描述”）。`
+        :`在 <scg_choices> 与 </scg_choices> 之间统一按“①[简短类型] 具体选项内容”格式逐行输出 ${n} 个选项。`;
+
+  return `[下一章 · 文末隐藏选项同步生成指令]
+请先完全按照原有的角色设定、文风规范与预设格式正常完成本轮全部故事正文（以及预设原本要求的任何状态栏或模块），不得压缩或删减正文字数与细节。
+在本轮原本的所有输出内容彻底结束后的**最末尾**，请紧接着换行附上一段仅供前端插件自动剥离解析的隐藏选项块，严格使用 <scg_choices> 与 </scg_choices> 标签闭合包裹：
+
+选项构思参考规范：
+${resolved}
+
+同步输出约束：
+1. 必须将生成的 ${n} 条选项完整包裹在最末尾的 <scg_choices>...</scg_choices> 标签内，标签外不得残留任何选项说明或前言。
+2. ${formatLine}
+3. 若上文预设已自带文末选项模块，则 <scg_choices> 内必须提供与上文原选项切入点截然不同的差异化备选方案，禁止重复。`;
+}
+
+function resolveSetExtensionPromptFn(ctx){
+  if(typeof ctx?.setExtensionPrompt==="function")return ctx.setExtensionPrompt.bind(ctx);
+  if(typeof window.setExtensionPrompt==="function")return window.setExtensionPrompt;
+  return null;
+}
+
+function clearSyncExtensionPrompt(ctxArg){
+  try{
+    const ctx=ctxArg||getContextSafe();
+    const fn=resolveSetExtensionPromptFn(ctx);
+    if(fn){
+      // position=1 (IN_CHAT), depth=0, scan=false, role=0 (SYSTEM)
+      fn(SCG_SYNC_PROMPT_KEY,"",1,0,false,0);
+    }
+  }catch(e){}
+}
+
+function syncPromptInjectionState(){
+  try{
+    const ctx=getContextSafe();
+    const fn=resolveSetExtensionPromptFn(ctx);
+    if(!fn)return false;
+    if(isSyncDirectActive()&&!generating&&!generatingTemplate){
+      const promptText=buildSameRequestSyncPrompt(ctx);
+      // 注入到聊天末尾 depth=0 系统层，确保主模型在写完本轮正文后紧接着输出 <scg_choices>
+      fn(SCG_SYNC_PROMPT_KEY,promptText,1,0,false,0);
+      return true;
+    }else{
+      fn(SCG_SYNC_PROMPT_KEY,"",1,0,false,0);
+      return false;
+    }
+  }catch(e){
+    return false;
+  }
+}
+
+// 兼容部分未暴露 setExtensionPrompt 或自定义组装 messages 数组的酒馆分支（CHAT_COMPLETION_PROMPT_READY 兜底）
+function injectIntoPromptReadyPayload(eventData){
+  try{
+    if(!isSyncDirectActive()||generating||generatingTemplate)return;
+    if(!eventData||eventData.dryRun)return;
+    const chatArr=eventData.chat;
+    if(!Array.isArray(chatArr)||!chatArr.length)return;
+    const alreadyInjected=chatArr.some(m=>
+      (typeof m?.content==="string"&&m.content.includes("<scg_choices>"))
+      ||(Array.isArray(m?.content)&&m.content.some(p=>typeof p?.text==="string"&&p.text.includes("<scg_choices>")))
+    );
+    if(alreadyInjected)return;
+    const ctx=getContextSafe();
+    const sysMsg={role:"system",content:buildSameRequestSyncPrompt(ctx)};
+    // 若预设末尾带有 assistant 预填（Prefill），必须插在末尾 assistant 预填之前，严禁破坏预填结构或引发 Claude/Gemini 校验报错！
+    let insertIdx=chatArr.length;
+    while(insertIdx>0&&chatArr[insertIdx-1]?.role==="assistant")insertIdx--;
+    chatArr.splice(insertIdx,0,sysMsg);
+  }catch(e){}
+}
+
+function maskStreamingScgTagInDom(){
+  if(!stProseGenPending)return;
+  const latestMes=findLatestAiMessageElement();
+  if(!latestMes)return;
+  const mesText=latestMes.querySelector(".mes_text");
+  if(!mesText)return;
+  const fullTxt=mesText.textContent||"";
+  // 同时拦截完整 <scg_choices 以及流式半截到达的 <scg_ 前缀，避免真流式末尾瞬间闪现半截标签
+  const partialRe=/<scg_(?:choices\b[^>]*>[\s\S]*|[a-z_]*$)/i;
+  if(!partialRe.test(fullTxt))return;
+
+  const walker=document.createTreeWalker(mesText,NodeFilter.SHOW_TEXT,null);
+  let node;
+  let hidingRest=false;
+  while((node=walker.nextNode())){
+    const val=node.nodeValue||"";
+    if(hidingRest){
+      if(val)node.nodeValue="";
+      continue;
+    }
+    const m=val.match(/<scg_(?:choices\b|[a-z_]*$)/i);
+    if(m&&m.index!=null){
+      // 若模型在 <scg_choices> 外多套了一层 ```xml 代码块围栏，一并截掉末尾围栏前缀
+      node.nodeValue=val.slice(0,m.index).replace(/```[a-zA-Z]*\s*$/,"");
+      hidingRest=true;
+    }
+  }
+  renderInlineBoxContent();
+}
+
+function scheduleStreamMask(){
+  if(streamMaskScheduled)return;
+  streamMaskScheduled=true;
+  requestAnimationFrame(()=>{
+    streamMaskScheduled=false;
+    maskStreamingScgTagInDom();
+  });
+}
+
+function stripAndExtractSyncChoicesFromLatestMessage(allowUnclosed=false){
+  const ctx=getContextSafe();
+  const chat=Array.isArray(ctx?.chat)?ctx.chat:(Array.isArray(window.chat)?window.chat:[]);
+  if(!chat.length)return {foundTag:false,parsed:[]};
+  const msgIdx=chat.length-1;
+  const lastMsg=chat[msgIdx];
+  if(!lastMsg||lastMsg.is_user||lastMsg.is_system)return {foundTag:false,parsed:[]};
+
+  const raw=String(lastMsg.mes||"");
+  // 同时清理个别模型在 <scg_choices> 外层擅自包裹的 ```xml ... ``` 代码块围栏，绝不在正文底部留下空代码块残骸！
+  const closedFenceRe=/(?:```[a-zA-Z0-9_-]*\s*)?<scg_choices\b[^>]*>([\s\S]*?)<\/scg_choices>(?:\s*```)?/gi;
+  const matches=[...raw.matchAll(closedFenceRe)];
+  let extractedRaw="";
+  let cleanedMes=raw;
+  let foundTag=false;
+
+  if(matches.length){
+    foundTag=true;
+    extractedRaw=matches.map(m=>m[1]||"").join("\n");
+    cleanedMes=raw.replace(closedFenceRe,"").replace(/\n{3,}/g,"\n\n").trimEnd();
+  }else if(allowUnclosed){
+    const openMatch=raw.match(/(?:```[a-zA-Z0-9_-]*\s*)?<scg_choices\b[^>]*>([\s\S]*)$/i);
+    if(openMatch){
+      foundTag=true;
+      extractedRaw=(openMatch[1]||"").replace(/\s*```\s*$/,"");
+      cleanedMes=raw.slice(0,openMatch.index).replace(/\n{3,}/g,"\n\n").trimEnd();
+    }
+  }
+
+  if(!foundTag)return {foundTag:false,parsed:[]};
+
+  // 1) 干净剥离聊天记录中的 <scg_choices> 块（同步清理 swipes 数组对应项，保证切换 swipe 或存档绝对不残留标签）
+  if(cleanedMes!==raw){
+    lastMsg.mes=cleanedMes;
+    const swId=lastMsg.swipe_id;
+    if(Array.isArray(lastMsg.swipes)&&Number.isInteger(swId)&&typeof lastMsg.swipes[swId]==="string"){
+      lastMsg.swipes[swId]=cleanedMes;
+    }
+    // 2) 重新渲染当前楼层 DOM，使画面正文干净无痕，并持久化保存干净的聊天记录
+    rerenderSingleChatMessageDom(ctx,msgIdx,cleanedMes);
+    try{
+      if(typeof ctx?.saveChatConditional==="function")ctx.saveChatConditional();
+      else if(typeof ctx?.saveChat==="function")ctx.saveChat();
+    }catch(e){}
+  }
+
+  const parsed=extractedRaw.trim()?parseGenerated(extractedRaw):[];
+  return {foundTag:true,parsed,floor:msgIdx+1,cleanedMes};
+}
+
+function rerenderSingleChatMessageDom(ctx,msgIdx,cleanedMes){
+  try{
+    if(typeof ctx?.updateMessageBlock==="function"){
+      ctx.updateMessageBlock(msgIdx,ctx.chat[msgIdx],{rerenderMessage:true});
+      ensureInlineOptionBox();
+      return;
+    }
+    if(typeof window.updateMessageBlock==="function"&&ctx?.chat?.[msgIdx]){
+      window.updateMessageBlock(msgIdx,ctx.chat[msgIdx],{rerenderMessage:true});
+      ensureInlineOptionBox();
+      return;
+    }
+  }catch(e){}
+
+  // DOM 安全兜底更新（针对未暴露 updateMessageBlock 的定制端或 TT 环境）
+  try{
+    const mesEl=document.querySelector(`#chat .mes[mesid="${msgIdx}"]`)||findLatestAiMessageElement();
+    const mesText=mesEl?.querySelector(".mes_text");
+    if(mesText){
+      if(typeof ctx?.messageFormatting==="function"){
+        mesText.innerHTML=ctx.messageFormatting(
+          cleanedMes,
+          ctx.chat?.[msgIdx]?.name||ctx.name2||"",
+          Boolean(ctx.chat?.[msgIdx]?.is_system),
+          Boolean(ctx.chat?.[msgIdx]?.is_user),
+          msgIdx
+        );
+      }else{
+        // 移除残余 <scg_choices> DOM 节点及纯文本尾巴
+        mesText.querySelectorAll("scg_choices").forEach(n=>n.remove());
+        mesText.innerHTML=mesText.innerHTML
+          .replace(/<scg_choices\b[^>]*>[\s\S]*?<\/scg_choices>/gi,"")
+          .replace(/&lt;scg_choices\b[\s\S]*?&lt;\/scg_choices&gt;/gi,"")
+          .replace(/<scg_choices\b[^>]*>[\s\S]*$/i,"")
+          .replace(/&lt;scg_choices\b[\s\S]*$/i,"");
+      }
+    }
+  }catch(e){}
+  ensureInlineOptionBox();
+}
+
+function applySyncExtractedChoices(parsed,floor){
+  if(!Array.isArray(parsed)||!parsed.length)return false;
+  maybeClearOldHistory(floor);
+  choices=parsed;
+  choicesFloor=floor;
+  clearPluginSelectionsFromInput();
+  saveHistory(floor);
+  currentHistory=0;
+  inlineHistoryFloor=floor;
+  inlineHistoryIdx=0;
+  if(hasBoxEntry())inlineCollapsed=false;
+  lastStatusText=`已同步直出 ${choices.length} 个剧情选项${floor!=null?` · 剧情楼层 ${floor}`:""}`;
+  if(document.querySelector("#scg-overlay")&&currentPage==="main")renderChoices();
+  syncEntries();
+  renderInlineBoxContent();
+  showToast(`下一章：已同步生成 ${choices.length} 个剧情选项`,3000);
+  return true;
+}
+
+async function generateChoices(opts={}){
+  const isAuto=Boolean(opts&&opts.auto);
+  const fromInline=Boolean(opts&&opts.fromInline);
   if(generating)return;
   generating=true;
-  lastStatusText="正在生成剧情选项，请稍候...";
+  if(fromInline)inlineCollapsed=false;
+  lastStatusText=isAuto?"AI 正文已完成，正在自动生成剧情选项...":"正在生成剧情选项，请稍候...";
   const updateMainUi=()=>{
     const btn=document.querySelector("#scg-generate");
     const status=document.querySelector("#scg-status");
     if(btn){btn.disabled=generating;btn.innerHTML=getGenerateButtonHtml()}
     if(status)status.textContent=lastStatusText;
+    renderInlineBoxContent();
   };
   updateMainUi();
   try{
@@ -1813,17 +2426,23 @@ async function generateChoices(){
     const parsed=parseGenerated(result);
     if(!parsed.length)throw new Error("AI返回内容无法识别为剧情选项");
     choices=parsed;
+    choicesFloor=floor;
     clearPluginSelectionsFromInput();
-    saveHistory();
+    saveHistory(floor);
     currentHistory=0;
+    inlineHistoryFloor=floor;
+    inlineHistoryIdx=0;
+    if(hasBoxEntry())inlineCollapsed=false;
     lastStatusText=`已生成 ${choices.length} 个剧情选项${floor!=null?` · 剧情楼层 ${floor}`:""}`;
-    showToast(`剧情选项已生成完毕 · 共 ${choices.length} 项`);
+    showToast(`下一章：已${isAuto?"自动":""}生成 ${choices.length} 个剧情选项`,3600);
     if(document.querySelector("#scg-overlay")&&currentPage==="main")renderChoices();
   }catch(e){
     lastStatusText="生成失败："+(e?.message||e);
-    showToast("剧情选项生成失败",4500);
+    if(fromInline||isAuto)inlineCollapsed=false;
+    showToast("下一章：剧情选项生成失败",4500);
   }finally{
     generating=false;
+    syncPromptInjectionState();
     updateMainUi();
   }
 }
@@ -1838,8 +2457,6 @@ function resetInputBridgeAfterSend(){
   selected=[];
   pluginAnchors.clear();
   pluginRanges=[];
-  // 仅当本轮确实点选过插件选项时才在发送后清理残留的插件合成文本，
-  // 防止快捷回复（/send）后台发送消息时误清空用户在输入框里未发送的手写草稿！
   if(hadPluginSelection){
     setTimeout(()=>{
       const current=getInput();
@@ -1847,7 +2464,6 @@ function resetInputBridgeAfterSend(){
         const curVal=String(current.value);
         let nextVal="";
         if(curVal!==prevComposed){
-          // 若用户在发送后瞬间或通过异步脚本留有非插件草稿，仅精准剥除本轮已发出的插件选项块
           let s=curVal.replace(/\r/g,"");
           for(const c of [...prevSelectedContents].sort((a,b)=>b.length-a.length)){
             const idx=s.indexOf(c);
@@ -1864,10 +2480,75 @@ function resetInputBridgeAfterSend(){
         }
       }
       if(document.querySelector("#scg-overlay")&&currentPage==="main")renderChoices();
+      renderInlineBoxContent();
     },0);
-  }else if(document.querySelector("#scg-overlay")&&currentPage==="main"){
-    renderChoices();
+  }else{
+    if(document.querySelector("#scg-overlay")&&currentPage==="main")renderChoices();
+    renderInlineBoxContent();
   }
+}
+
+function handleProseGenerationFinished(allowFallbackTimer=true){
+  // 确保外部插件的 quiet/dryRun 请求结束后立即恢复同步直出提示词挂载状态
+  if(!generating&&!generatingTemplate)syncPromptInjectionState();
+  // 无论当前处于哪一档，只要最新消息里带有闭合或残留的 <scg_choices>，立刻剥离干净，绝不污染正文存档！
+  const syncRes=stripAndExtractSyncChoicesFromLatestMessage(true);
+  if(syncRes.foundTag&&syncRes.parsed.length&&!syncExtractedInThisGen){
+    syncExtractedInThisGen=true;
+    stProseGenPending=false;
+    syncArmedForCurrentGen=false;
+    if(autoGenTimer){clearTimeout(autoGenTimer);autoGenTimer=null}
+    const ctx=getContextSafe();
+    const chat=Array.isArray(ctx?.chat)?ctx.chat:(Array.isArray(window.chat)?window.chat:[]);
+    const lastMsg=chat[chat.length-1];
+    const rawMes=String(lastMsg?.mes||"").trim();
+    lastAutoGenSignature=`${chat.length}:${lastMsg?.swipe_id??0}:${rawMes.length}:${rawMes.slice(-48)}`;
+    applySyncExtractedChoices(syncRes.parsed,syncRes.floor);
+    return;
+  }
+
+  if(!allowFallbackTimer||!stProseGenPending||stProseGenStopped)return;
+  if(autoGenTimer)clearTimeout(autoGenTimer);
+  autoGenTimer=setTimeout(()=>{
+    autoGenTimer=null;
+    // 再做一次兜底剥离检查（防止 GENERATION_ENDED 先于 CHARACTER_MESSAGE_RENDERED 到达的情况）
+    const lateSync=stripAndExtractSyncChoicesFromLatestMessage(true);
+    if(lateSync.foundTag&&lateSync.parsed.length&&!syncExtractedInThisGen){
+      syncExtractedInThisGen=true;
+      stProseGenPending=false;
+      syncArmedForCurrentGen=false;
+      applySyncExtractedChoices(lateSync.parsed,lateSync.floor);
+      return;
+    }
+    if(!stProseGenPending||stProseGenStopped)return;
+    const wasSyncArmed=syncArmedForCurrentGen;
+    stProseGenPending=false;
+    syncArmedForCurrentGen=false;
+    syncEntries();
+
+    const timing=getGenTiming();
+    if(!hasBoxEntry()||timing==="manual"||generating||generatingTemplate){
+      renderInlineBoxContent();
+      return;
+    }
+    // 情况 1：timing === "after"（第 2 档：正文后自动请求生成，可走副 API）
+    // 情况 2：timing === "sync"（第 3 档：若主模型/防截断预设未遵循 <scg_choices> 标签输出，自动无感兜底补发一次请求，确保选项盒不会落空）
+    if(timing==="after"||(timing==="sync"&&wasSyncArmed&&!syncExtractedInThisGen)){
+      const ctx=getContextSafe();
+      const chat=Array.isArray(ctx?.chat)?ctx.chat:(Array.isArray(window.chat)?window.chat:[]);
+      if(!chat.length){renderInlineBoxContent();return}
+      const lastMsg=chat[chat.length-1];
+      if(!lastMsg||lastMsg.is_user||lastMsg.is_system){renderInlineBoxContent();return}
+      const rawMes=String(lastMsg.mes||"").trim();
+      if(rawMes.length<8){renderInlineBoxContent();return}
+      const sig=`${chat.length}:${lastMsg.swipe_id??0}:${rawMes.length}:${rawMes.slice(-48)}`;
+      if(sig===lastAutoGenSignature){renderInlineBoxContent();return}
+      lastAutoGenSignature=sig;
+      generateChoices({auto:true});
+    }else{
+      renderInlineBoxContent();
+    }
+  },260);
 }
 
 let boundEventSource=null;
@@ -1877,7 +2558,6 @@ function hookPresetSelector(){
   if(sel&&presetSelectHooked!==sel){
     presetSelectHooked=sel;
     sel.addEventListener("change",()=>{
-      // 用户在酒馆切换预设后，重置上一次预设扫描结果提示，避免显示旧预设名称混淆
       lastPresetScan={checked:false,presetName:"",candidates:[],activeId:"",message:""};
       if(document.querySelector("#scg-overlay")&&currentPage==="template")renderPresetScanResult();
     });
@@ -1886,6 +2566,7 @@ function hookPresetSelector(){
 
 function initSendCleanup(){
   hookPresetSelector();
+  syncPromptInjectionState();
   try{
     const ctx=getContextSafe();
     const source=ctx?.eventSource;
@@ -1895,18 +2576,126 @@ function initSendCleanup(){
     if(!sendNames.length)return;
     boundEventSource=source;
     for(const name of sendNames){
-      source.on(name,()=>resetInputBridgeAfterSend());
+      source.on(name,()=>{
+        resetInputBridgeAfterSend();
+        syncPromptInjectionState();
+      });
     }
     if(types.CHAT_CHANGED){
       source.on(types.CHAT_CHANGED,()=>{
+        if(autoGenTimer){clearTimeout(autoGenTimer);autoGenTimer=null}
+        stProseGenPending=false;
+        stProseGenStopped=false;
+        syncArmedForCurrentGen=false;
+        syncExtractedInThisGen=false;
+        lastAutoGenSignature="";
+        inlineMountedKey="";
+        inlineHistoryFloor=null;
+        inlineHistoryIdx=0;
+        inlineCollapsed=true;
         inputBridgeExternal="";
         inputBridgeComposed="";
         inputBridgeReady=false;
+        choices=[];
+        choicesFloor=null;
+        lastStatusText="等待生成...";
         selected=[];
         pluginAnchors.clear();
         pluginRanges=[];
+        hydrateChoicesForCurrentFloor();
         if(document.querySelector("#scg-overlay"))renderPage();
+        syncPromptInjectionState();
         syncEntries();
+        renderInlineBoxContent();
+      });
+    }
+    if(types.CHAT_COMPLETION_PROMPT_READY){
+      source.on(types.CHAT_COMPLETION_PROMPT_READY,(eventData)=>{
+        injectIntoPromptReadyPayload(eventData);
+      });
+    }
+    if(types.GENERATION_STARTED){
+      source.on(types.GENERATION_STARTED,(type,_opt,dryRun)=>{
+        if(dryRun||type==="quiet"||type==="impersonate"){
+          clearSyncExtensionPrompt();
+          return;
+        }
+        if(generating||generatingTemplate)return;
+        if(autoGenTimer){clearTimeout(autoGenTimer);autoGenTimer=null}
+        stProseGenPending=true;
+        stProseGenStopped=false;
+        syncExtractedInThisGen=false;
+        syncArmedForCurrentGen=isSyncDirectActive();
+        syncPromptInjectionState();
+        renderInlineBoxContent();
+      });
+    }
+    if(types.STREAM_TOKEN_RECEIVED){
+      source.on(types.STREAM_TOKEN_RECEIVED,()=>{
+        if(stProseGenPending&&syncArmedForCurrentGen)scheduleStreamMask();
+      });
+    }
+    if(types.GENERATION_STOPPED){
+      source.on(types.GENERATION_STOPPED,()=>{
+        if(autoGenTimer){clearTimeout(autoGenTimer);autoGenTimer=null}
+        stProseGenPending=false;
+        stProseGenStopped=true;
+        // 若用户中途点击“停止生成”时已经吐出了一半 <scg_choices>，同样干净剥离残留标签不污染正文！
+        const partial=stripAndExtractSyncChoicesFromLatestMessage(true);
+        if(partial.foundTag&&partial.parsed.length&&!syncExtractedInThisGen){
+          syncExtractedInThisGen=true;
+          applySyncExtractedChoices(partial.parsed,partial.floor);
+        }
+        syncArmedForCurrentGen=false;
+        syncPromptInjectionState();
+        renderInlineBoxContent();
+      });
+    }
+    if(types.MESSAGE_RECEIVED){
+      source.on(types.MESSAGE_RECEIVED,()=>{
+        // 在 MESSAGE_RECEIVED 阶段第一时间提前从 mes 原文中剥离 <scg_choices>，让后续渲染出来的正文天然干净无闪烁！
+        const early=stripAndExtractSyncChoicesFromLatestMessage(false);
+        if(early.foundTag&&early.parsed.length&&!syncExtractedInThisGen){
+          syncExtractedInThisGen=true;
+          stProseGenPending=false;
+          syncArmedForCurrentGen=false;
+          if(autoGenTimer){clearTimeout(autoGenTimer);autoGenTimer=null}
+          applySyncExtractedChoices(early.parsed,early.floor);
+        }
+      });
+    }
+    for(const endEv of [types.CHARACTER_MESSAGE_RENDERED,types.GENERATION_ENDED].filter(Boolean)){
+      source.on(endEv,()=>handleProseGenerationFinished(true));
+    }
+    if(types.MESSAGE_DELETED){
+      source.on(types.MESSAGE_DELETED,()=>{
+        pruneOrphanedTopFloorHistory();
+        inlineHistoryIdx=0;
+        syncEntries();
+        renderInlineBoxContent();
+        if(document.querySelector("#scg-overlay"))renderPage();
+      });
+    }
+    if(types.MESSAGE_SWIPED){
+      source.on(types.MESSAGE_SWIPED,()=>{
+        // 左右切换已有 Swipe 分支时：自动切回该 Swipe 对应的选项记录；若新 Swipe 尚未生成过选项，则同步重置避免主弹窗残留旧分支选项
+        inlineHistoryIdx=0;
+        const curFloor=floorFromContext(getContextSafe());
+        const swipeRecs=getFloorHistoryRecords(curFloor,true);
+        if(swipeRecs.length){
+          choices=swipeRecs[0].choices.map(x=>({...x}));
+          choicesFloor=curFloor;
+          lastStatusText=`已载入本分支 ${choices.length} 个剧情选项${curFloor!=null?` · 剧情楼层 ${curFloor}`:""}`;
+          inlineCollapsed=false;
+        }else{
+          choices=[];
+          choicesFloor=null;
+          lastStatusText="等待生成...";
+          if(!generating&&!stProseGenPending)inlineCollapsed=true;
+        }
+        syncEntries();
+        renderInlineBoxContent();
+        if(document.querySelector("#scg-overlay")&&currentPage==="main")renderChoices();
       });
     }
     if(types.OAI_PRESET_CHANGED_AFTER){
@@ -1916,7 +2705,12 @@ function initSendCleanup(){
       });
     }
     if(types.APP_READY){
-      source.on(types.APP_READY,()=>syncEntries());
+      source.on(types.APP_READY,()=>{
+        if(!choices.length)hydrateChoicesForCurrentFloor();
+        syncPromptInjectionState();
+        syncEntries();
+        renderInlineBoxContent();
+      });
     }
   }catch(e){}
 }
@@ -1935,12 +2729,17 @@ window.addEventListener("resize",onViewportResize,{passive:true});
 if(window.visualViewport)window.visualViewport.addEventListener("resize",onViewportResize,{passive:true});
 
 let activeEscHandler=null;
-function openPanel(){
+function openPanel(targetPage){
   prepareInputBridge();
-  if(document.querySelector("#scg-overlay"))return;
+  if(typeof targetPage==="string"&&targetPage)currentPage=targetPage;
+  const existingOverlay=document.querySelector("#scg-overlay");
+  if(existingOverlay){
+    renderPage();
+    return;
+  }
   const overlay=document.createElement("div");
   overlay.id="scg-overlay";
-  overlay.innerHTML=`<div id="scg-panel" role="dialog" aria-modal="true"><div id="scg-header"><div id="scg-title"><span class="scg-title-icon"><i class="fa-solid fa-wand-magic-sparkles"></i></span><span class="scg-title-copy"><strong>剧情选项生成器</strong><small>Story Choice Generator</small></span></div><button id="scg-close" type="button" aria-label="关闭">×</button></div><div id="scg-content"></div></div>`;
+  overlay.innerHTML=`<div id="scg-panel" role="dialog" aria-modal="true"><div id="scg-header"><div id="scg-title"><span class="scg-title-icon"><i class="fa-solid fa-feather-pointed"></i></span><span class="scg-title-copy"><strong>下一章</strong><small>剧情选项生成器 · Next Chapter</small></span></div><button id="scg-close" type="button" aria-label="关闭">×</button></div><div id="scg-content"></div></div>`;
   (document.documentElement||document.body).appendChild(overlay);
   const close=overlay.querySelector("#scg-close");
   const closePanel=()=>{
@@ -1959,14 +2758,277 @@ function openPanel(){
   renderPage();
 }
 
+/* ==================== 入口 4：楼层末尾内嵌折叠「选项盒」（带本层专属历史记录切换） ==================== */
+function findLatestAiMessageElement(){
+  const list=document.querySelectorAll("#chat .mes");
+  for(let i=list.length-1;i>=0;i--){
+    const el=list[i];
+    if(el.getAttribute("is_user")==="true"||el.classList.contains("is_user"))continue;
+    if(el.getAttribute("is_system")==="true"||el.classList.contains("is_system"))continue;
+    if(el.id==="chat_empty_placeholder")continue;
+    return el;
+  }
+  return null;
+}
+
+function createInlineBoxSkeleton(){
+  const box=document.createElement("div");
+  box.id="scg-inline-box";
+  box.className="scg-inline-box is-collapsed";
+  box.dataset.theme=getTheme();
+  box.innerHTML=`
+    <div class="scg-ibox-bar">
+      <button type="button" class="scg-ibox-toggle" aria-expanded="false">
+        <i class="fa-solid fa-chevron-right scg-ibox-arrow"></i>
+        <i class="fa-solid fa-feather-pointed scg-ibox-brand"></i>
+        <strong class="scg-ibox-title">下一章</strong>
+        <span class="scg-ibox-meta">待生成</span>
+        <span class="scg-ibox-picked" hidden></span>
+      </button>
+      <div class="scg-ibox-actions">
+        <button type="button" class="scg-ibox-gen" title="生成/重Roll本层剧情选项"></button>
+        <button type="button" class="scg-ibox-icon scg-ibox-settings" title="设置（可查看其他楼层历史记录）" aria-label="设置"><i class="fa-solid fa-gear"></i></button>
+      </div>
+    </div>
+    <div class="scg-ibox-body">
+      <div class="scg-ibox-status"></div>
+      <div id="scg-ibox-list" class="scg-ibox-list"></div>
+      <div class="scg-ibox-foot" hidden>
+        <button type="button" class="scg-ibox-nav scg-ibox-prev" aria-label="本层上一条记录">←</button>
+        <span class="scg-ibox-foot-info"></span>
+        <button type="button" class="scg-ibox-nav scg-ibox-next" aria-label="本层下一条记录">→</button>
+      </div>
+    </div>
+  `;
+  box.querySelector(".scg-ibox-toggle").onclick=e=>{
+    e.preventDefault();
+    e.stopPropagation();
+    prepareInputBridge();
+    inlineCollapsed=!inlineCollapsed;
+    renderInlineBoxContent();
+  };
+  box.querySelector(".scg-ibox-gen").onclick=e=>{
+    e.preventDefault();
+    e.stopPropagation();
+    prepareInputBridge();
+    generateChoices({fromInline:true});
+  };
+  box.querySelector(".scg-ibox-settings").onclick=e=>{
+    e.preventDefault();
+    e.stopPropagation();
+    openPanel("settings");
+  };
+  box.querySelector(".scg-ibox-prev").onclick=e=>{
+    e.preventDefault();
+    e.stopPropagation();
+    const curFloor=floorFromContext(getContextSafe());
+    const recs=getFloorHistoryRecords(curFloor);
+    if(recs.length<=1)return;
+    inlineHistoryFloor=curFloor;
+    inlineHistoryIdx=(inlineHistoryIdx-1+recs.length)%recs.length;
+    renderInlineBoxContent();
+  };
+  box.querySelector(".scg-ibox-next").onclick=e=>{
+    e.preventDefault();
+    e.stopPropagation();
+    const curFloor=floorFromContext(getContextSafe());
+    const recs=getFloorHistoryRecords(curFloor);
+    if(recs.length<=1)return;
+    inlineHistoryFloor=curFloor;
+    inlineHistoryIdx=(inlineHistoryIdx+1)%recs.length;
+    renderInlineBoxContent();
+  };
+  return box;
+}
+
+function renderInlineBoxContent(){
+  const box=document.querySelector("#scg-inline-box");
+  if(!box)return;
+  const theme=getTheme();
+  if(box.dataset.theme!==theme)box.dataset.theme=theme;
+  box.classList.toggle("is-collapsed",Boolean(inlineCollapsed));
+
+  const toggleBtn=box.querySelector(".scg-ibox-toggle");
+  if(toggleBtn)toggleBtn.setAttribute("aria-expanded",String(!inlineCollapsed));
+
+  const ctx=getContextSafe();
+  const currentFloor=floorFromContext(ctx);
+  if(inlineHistoryFloor!==currentFloor){
+    inlineHistoryFloor=currentFloor;
+    inlineHistoryIdx=0;
+  }
+  const floorRecords=getFloorHistoryRecords(currentFloor);
+  if(!Number.isInteger(inlineHistoryIdx)||inlineHistoryIdx<0||inlineHistoryIdx>=floorRecords.length){
+    inlineHistoryIdx=0;
+  }
+  const activeRecord=floorRecords[inlineHistoryIdx]||null;
+  const activeChoices=activeRecord?.choices||[];
+  const timing=getGenTiming();
+
+  const metaEl=box.querySelector(".scg-ibox-meta");
+  if(metaEl){
+    if(generating){
+      metaEl.textContent="生成中…";
+    }else if(stProseGenPending&&hasBoxEntry()&&timing==="sync"){
+      metaEl.textContent="随正文同步生成中…";
+    }else if(stProseGenPending&&hasBoxEntry()&&timing==="after"){
+      metaEl.textContent="等待正文完成…";
+    }else if(floorRecords.length>1){
+      metaEl.textContent=`${activeChoices.length} 个选项 · ${inlineHistoryIdx+1}/${floorRecords.length}`;
+    }else if(floorRecords.length===1){
+      metaEl.textContent=`${activeChoices.length} 个选项`;
+    }else{
+      metaEl.textContent="待生成";
+    }
+  }
+
+  const pickedEl=box.querySelector(".scg-ibox-picked");
+  if(pickedEl){
+    if(selected.length>0){
+      pickedEl.hidden=false;
+      pickedEl.textContent=`已选 ${selected.length}`;
+    }else{
+      pickedEl.hidden=true;
+      pickedEl.textContent="";
+    }
+  }
+
+  const genBtn=box.querySelector(".scg-ibox-gen");
+  if(genBtn){
+    genBtn.disabled=generating;
+    if(generating){
+      genBtn.innerHTML=`<i class="fa-solid fa-arrows-rotate fa-spin"></i><span>生成中</span>`;
+    }else{
+      const lbl=floorRecords.length>0?"重Roll":"生成";
+      genBtn.innerHTML=`<i class="fa-solid fa-arrows-rotate"></i><span>${lbl}</span>`;
+    }
+  }
+
+  const statusEl=box.querySelector(".scg-ibox-status");
+  if(statusEl){
+    if(generating||/^生成失败/.test(lastStatusText)){
+      statusEl.textContent=lastStatusText;
+      statusEl.hidden=false;
+    }else if(!floorRecords.length){
+      statusEl.textContent=timing==="sync"
+        ?"已开启「随正文同步直出」：下一轮 AI 回复完成瞬间将零等待直出选项（当前楼层也可点右上角「生成」立即获取）"
+        :timing==="after"
+          ?"本层尚未生成选项（点击右上角「生成」立即获取，或待下一轮 AI 回复后自动生成）"
+          :"本层尚未生成选项，点击右上角「生成」即可按需获取分支灵感";
+      statusEl.hidden=false;
+    }else{
+      statusEl.textContent="";
+      statusEl.hidden=true;
+    }
+  }
+
+  const listEl=box.querySelector("#scg-ibox-list");
+  if(listEl&&!inlineCollapsed){
+    renderChoiceList(listEl,activeChoices);
+  }
+
+  const footEl=box.querySelector(".scg-ibox-foot");
+  if(footEl){
+    if(floorRecords.length>0&&!inlineCollapsed){
+      footEl.hidden=false;
+      const prevBtn=footEl.querySelector(".scg-ibox-prev");
+      const nextBtn=footEl.querySelector(".scg-ibox-next");
+      const infoEl=footEl.querySelector(".scg-ibox-foot-info");
+      const multi=floorRecords.length>1;
+      if(prevBtn)prevBtn.disabled=!multi;
+      if(nextBtn)nextBtn.disabled=!multi;
+      if(infoEl)infoEl.textContent=`本层历史记录 ${inlineHistoryIdx+1} / ${floorRecords.length}`;
+    }else{
+      footEl.hidden=true;
+    }
+  }
+}
+
+function ensureInlineOptionBox(){
+  if(!hasBoxEntry()){
+    removeInlineOptionBox();
+    return;
+  }
+  const latestMes=findLatestAiMessageElement();
+  const chatRoot=document.querySelector("#chat");
+  const modes=getEntryModes();
+  const boxOnlyMode=modes.length===1&&modes[0]==="box";
+
+  if(!latestMes){
+    if(boxOnlyMode&&chatRoot){
+      let box=document.querySelector("#scg-inline-box");
+      if(!box){
+        box=createInlineBoxSkeleton();
+        chatRoot.appendChild(box);
+        renderInlineBoxContent();
+      }else if(box.parentElement!==chatRoot){
+        chatRoot.appendChild(box);
+        renderInlineBoxContent();
+      }
+      return;
+    }
+    removeInlineOptionBox();
+    return;
+  }
+
+  const mesIdAttr=latestMes.getAttribute("mesid")||String([...document.querySelectorAll("#chat .mes")].indexOf(latestMes));
+  const ctx=getContextSafe();
+  const chatId=String(ctx?.chatId||"default");
+  const nextMountKey=`${chatId}::${mesIdAttr}`;
+
+  const mesText=latestMes.querySelector(".mes_text");
+  const mesBlock=latestMes.querySelector(".mes_block")||latestMes;
+  const targetParent=mesText?.parentElement||mesBlock;
+
+  let box=document.querySelector("#scg-inline-box");
+  let createdOrMoved=false;
+  if(!box){
+    box=createInlineBoxSkeleton();
+    createdOrMoved=true;
+  }
+
+  if(inlineMountedKey!==nextMountKey){
+    const currentFloor=floorFromContext(ctx);
+    const hasChoicesForThisFloor=getFloorHistoryRecords(currentFloor).length>0;
+    if(inlineMountedKey!==""&&!hasChoicesForThisFloor&&!generating){
+      inlineCollapsed=true;
+    }
+    inlineMountedKey=nextMountKey;
+    createdOrMoved=true;
+  }
+
+  if(mesText&&mesText.parentElement===targetParent){
+    if(box.previousElementSibling!==mesText){
+      mesText.insertAdjacentElement("afterend",box);
+      createdOrMoved=true;
+    }
+  }else if(box.parentElement!==targetParent){
+    targetParent.appendChild(box);
+    createdOrMoved=true;
+  }
+
+  if(createdOrMoved){
+    renderInlineBoxContent();
+  }
+}
+
+function removeInlineOptionBox(){
+  document.querySelectorAll("#scg-inline-box").forEach(el=>el.remove());
+}
+
 function injectEntryCompatStyle(){
   if(document.querySelector("#scg-entry-compat-style"))return;
   const st=document.createElement("style");
   st.id="scg-entry-compat-style";
   st.textContent=`
+    scg_choices{display:none!important}
     #scg-entry,.scg-wand-entry{white-space:nowrap;cursor:pointer;user-select:none;-webkit-user-select:none}
-    #scg-overlay #scg-panel .scg-entry-checks{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:6px!important;margin-top:2px!important}
-    #scg-overlay #scg-panel button.scg-entry-check{display:inline-flex!important;align-items:center!important;justify-content:center!important;gap:6px!important;width:100%!important;min-height:32px!important;height:auto!important;margin:0!important;padding:5px 6px!important;border:1px solid var(--scg-border)!important;border-radius:4px!important;background:var(--scg-card-2)!important;color:var(--scg-muted)!important;font-family:inherit!important;font-size:11px!important;font-weight:500!important;line-height:1.2!important;box-shadow:none!important;cursor:pointer!important;user-select:none!important;-webkit-user-select:none!important}
+    #scg-overlay #scg-panel #scg-autogen-wrap[hidden]{display:none!important}
+    #scg-overlay #scg-panel .scg-entry-checks{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:6px!important;margin-top:2px!important}
+    #scg-overlay #scg-panel .scg-duo-checks{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:6px!important;margin-top:2px!important}
+    #scg-overlay #scg-panel .scg-trio-checks{display:flex!important;flex-direction:column!important;gap:6px!important;margin-top:2px!important}
+    #scg-overlay #scg-panel .scg-trio-checks button.scg-entry-check{justify-content:flex-start!important;padding:6px 10px!important;text-align:left!important}
+    #scg-overlay #scg-panel button.scg-entry-check{display:inline-flex!important;align-items:center!important;justify-content:center!important;gap:5px!important;width:100%!important;min-height:32px!important;height:auto!important;margin:0!important;padding:5px 4px!important;border:1px solid var(--scg-border)!important;border-radius:4px!important;background:var(--scg-card-2)!important;color:var(--scg-muted)!important;font-family:inherit!important;font-size:11px!important;font-weight:500!important;line-height:1.2!important;box-shadow:none!important;cursor:pointer!important;user-select:none!important;-webkit-user-select:none!important}
     #scg-overlay #scg-panel button.scg-entry-check.is-on{background:var(--scg-soft)!important;border-color:var(--scg-accent)!important;color:var(--scg-text)!important;font-weight:600!important}
     #scg-overlay #scg-panel .scg-entry-box{display:inline-grid!important;place-items:center!important;width:13px!important;height:13px!important;flex:0 0 13px!important;border:1px solid var(--scg-muted)!important;border-radius:2px!important;background:transparent!important;color:transparent!important;font-size:9px!important;line-height:1!important}
     #scg-overlay #scg-panel button.scg-entry-check.is-on .scg-entry-box{border-color:var(--scg-accent)!important;background:var(--scg-accent)!important;color:#fff!important}
@@ -2004,7 +3066,69 @@ function injectEntryCompatStyle(){
     #scg-history-list button.scg-option::after{content:'';position:absolute;right:5px;top:50%;width:14px;height:14px;transform:translateY(-50%);border:1px solid var(--scg-muted);border-radius:2px;background:transparent}
     #scg-history-list button.scg-option.scg-selected-option{outline:0!important;border-color:var(--scg-border)!important;background:var(--scg-soft)!important;box-shadow:none!important}
     #scg-history-list button.scg-option.scg-selected-option::after{content:'✓'!important;display:grid!important;place-items:center!important;color:#fff!important;border:0!important;background:var(--scg-accent)!important;font-size:9px!important}
-    @media(max-width:420px){#scg-overlay #scg-panel .scg-tpl-gen-row{flex-direction:column!important}#scg-overlay #scg-panel button#scg-gen-template{width:100%!important;min-height:31px!important;height:31px!important}}
+    /* 楼层末尾内嵌折叠选项盒 */
+    .mes.editing #scg-inline-box{display:none!important}
+    #scg-inline-box{display:block!important;width:100%!important;margin:12px 0 4px!important;padding:0!important;box-sizing:border-box!important;border-radius:7px!important;border:1px solid var(--scg-border)!important;background:var(--scg-bg)!important;color:var(--scg-text)!important;font-family:ui-sans-serif,"Noto Sans SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",sans-serif!important;font-size:12px!important;font-style:normal!important;line-height:1.45!important;text-align:left!important;overflow:hidden!important;transition:border-color .22s ease,box-shadow .22s ease!important}
+    #scg-inline-box *{box-sizing:border-box!important}
+    #scg-inline-box[data-theme="day"]{--scg-bg:#f6f5f0;--scg-card:#fbfaf6;--scg-card-2:#efeee7;--scg-text:#34362f;--scg-muted:#858679;--scg-border:#dfded5;--scg-soft:#e9e9df;--scg-hover:#f0efe8;--scg-accent:#777b67;--scg-accent-2:#929582}
+    #scg-inline-box[data-theme="night"]{--scg-bg:#292b28;--scg-card:#323530;--scg-card-2:#393c36;--scg-text:#e7e6de;--scg-muted:#a5a69b;--scg-border:#4a4d44;--scg-soft:#41453b;--scg-hover:#393d36;--scg-accent:#a0a48a;--scg-accent-2:#b2b59f}
+    #scg-inline-box[data-theme="st"]{--scg-bg:color-mix(in srgb,var(--SmartThemeBlurTintColor,#2b303b) 94%,var(--SmartThemeBodyColor,#eee) 6%);--scg-card:color-mix(in srgb,var(--SmartThemeBlurTintColor,#2b303b) 88%,var(--SmartThemeBodyColor,#eee) 8%);--scg-card-2:color-mix(in srgb,var(--SmartThemeBlurTintColor,#2b303b) 84%,var(--SmartThemeBodyColor,#eee) 12%);--scg-text:var(--SmartThemeBodyColor,#eee);--scg-muted:color-mix(in srgb,var(--SmartThemeBodyColor,#eee) 60%,transparent);--scg-border:color-mix(in srgb,var(--SmartThemeBodyColor,#eee) 16%,transparent);--scg-soft:color-mix(in srgb,var(--SmartThemeQuoteColor,#8a9a86) 16%,transparent);--scg-hover:color-mix(in srgb,var(--SmartThemeQuoteColor,#8a9a86) 10%,transparent);--scg-accent:var(--SmartThemeQuoteColor,#777b67)}
+    #scg-inline-box .scg-ibox-bar{display:flex!important;align-items:center!important;justify-content:space-between!important;gap:6px!important;min-height:38px!important;padding:5px 9px!important;background:var(--scg-card)!important}
+    #scg-inline-box button{font-family:inherit!important;cursor:pointer!important;box-shadow:none!important;transform:none!important}
+    #scg-inline-box button.scg-ibox-toggle{display:inline-flex!important;align-items:center!important;gap:6px!important;flex:1 1 auto!important;min-width:0!important;width:auto!important;min-height:28px!important;margin:0!important;padding:2px 4px!important;border:0!important;background:transparent!important;color:var(--scg-text)!important;text-align:left!important}
+    #scg-inline-box .scg-ibox-arrow{font-size:10px!important;color:var(--scg-muted)!important;transition:transform .16s ease!important;flex:0 0 auto!important}
+    #scg-inline-box:not(.is-collapsed) .scg-ibox-arrow{transform:rotate(90deg)!important}
+    #scg-inline-box .scg-ibox-brand{font-size:11.5px!important;color:var(--scg-accent)!important;flex:0 0 auto!important;margin-left:1px!important}
+    #scg-inline-box .scg-ibox-title{font-size:12.5px!important;font-weight:650!important;letter-spacing:.02em!important;color:var(--scg-text)!important;white-space:nowrap!important;flex:0 0 auto!important}
+    #scg-inline-box .scg-ibox-meta{font-size:10.5px!important;color:var(--scg-muted)!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important}
+    #scg-inline-box .scg-ibox-picked{display:inline-flex!important;align-items:center!important;height:19px!important;padding:0 7px!important;border-radius:999px!important;background:var(--scg-soft)!important;color:var(--scg-accent)!important;font-size:10px!important;font-weight:600!important;white-space:nowrap!important;flex:0 0 auto!important}
+    #scg-inline-box .scg-ibox-picked[hidden]{display:none!important}
+    #scg-inline-box .scg-ibox-actions{display:inline-flex!important;align-items:center!important;gap:5px!important;flex:0 0 auto!important}
+    #scg-inline-box button.scg-ibox-gen{display:inline-flex!important;align-items:center!important;justify-content:center!important;gap:5px!important;width:auto!important;height:26px!important;min-height:26px!important;margin:0!important;padding:0 9px!important;border:0!important;border-radius:4px!important;background:var(--scg-accent)!important;color:#fff!important;font-size:11px!important;font-weight:600!important;white-space:nowrap!important}
+    #scg-inline-box button.scg-ibox-gen:disabled{opacity:.6!important;cursor:wait!important}
+    #scg-inline-box button.scg-ibox-icon{display:inline-grid!important;place-items:center!important;width:26px!important;height:26px!important;min-width:26px!important;min-height:26px!important;margin:0!important;padding:0!important;border:1px solid var(--scg-border)!important;border-radius:4px!important;background:var(--scg-bg)!important;color:var(--scg-muted)!important;font-size:11px!important}
+    #scg-inline-box button.scg-ibox-icon:hover{color:var(--scg-text)!important;border-color:var(--scg-accent)!important;background:var(--scg-hover)!important}
+    #scg-inline-box.is-collapsed .scg-ibox-body{display:none!important}
+    #scg-inline-box .scg-ibox-body{display:block!important;padding:6px 12px 9px!important;border-top:1px solid var(--scg-border)!important;background:var(--scg-bg)!important}
+    #scg-inline-box .scg-ibox-status{margin:3px 2px 5px!important;font-size:10.5px!important;line-height:1.45!important;color:var(--scg-muted)!important}
+    #scg-inline-box .scg-ibox-status[hidden]{display:none!important}
+    #scg-inline-box #scg-ibox-list{display:flex!important;flex-direction:column!important;gap:0!important;margin-top:2px!important}
+    #scg-inline-box #scg-ibox-list:not(:empty){border-top:1px solid var(--scg-border)!important}
+    #scg-inline-box #scg-ibox-list button.scg-option{position:relative!important;display:block!important;width:100%!important;min-height:0!important;margin:0!important;padding:11px 34px 11px 5px!important;border:0!important;border-bottom:1px solid var(--scg-border)!important;border-radius:0!important;text-align:left!important;white-space:normal!important;background:transparent!important;color:var(--scg-text)!important}
+    #scg-inline-box #scg-ibox-list button.scg-option:hover{background:var(--scg-hover)!important}
+    #scg-inline-box #scg-ibox-list button.scg-option::before{display:none!important;content:none!important}
+    #scg-inline-box #scg-ibox-list button.scg-option::after{content:''!important;position:absolute!important;right:5px!important;top:50%!important;width:14px!important;height:14px!important;transform:translateY(-50%)!important;border:1px solid var(--scg-muted)!important;border-radius:2px!important;background:transparent!important}
+    #scg-inline-box #scg-ibox-list button.scg-option.scg-selected-option{outline:0!important;background:var(--scg-soft)!important}
+    #scg-inline-box #scg-ibox-list button.scg-option.scg-selected-option::after{content:'✓'!important;display:grid!important;place-items:center!important;color:#fff!important;border:0!important;background:var(--scg-accent)!important;font-size:9px!important}
+    #scg-inline-box .scg-option-head{margin:0 0 3px!important;font-size:12px!important;font-weight:650!important;line-height:1.35!important;color:var(--scg-text)!important}
+    #scg-inline-box .scg-option-content{font-size:11.3px!important;font-weight:400!important;line-height:1.54!important;white-space:pre-wrap!important;word-break:break-word!important;color:var(--scg-muted)!important}
+    #scg-inline-box .scg-ibox-foot{display:grid!important;grid-template-columns:30px 1fr 30px!important;align-items:center!important;gap:6px!important;margin-top:8px!important;padding-top:2px!important}
+    #scg-inline-box .scg-ibox-foot[hidden]{display:none!important}
+    #scg-inline-box button.scg-ibox-nav{display:inline-grid!important;place-items:center!important;width:30px!important;height:25px!important;min-width:30px!important;min-height:25px!important;margin:0!important;padding:0!important;border:1px solid var(--scg-border)!important;border-radius:4px!important;background:var(--scg-card)!important;color:var(--scg-text)!important;font-size:11.5px!important;line-height:1!important}
+    #scg-inline-box button.scg-ibox-nav:hover:not(:disabled){border-color:var(--scg-accent)!important;background:var(--scg-hover)!important}
+    #scg-inline-box button.scg-ibox-nav:disabled{opacity:.36!important;cursor:default!important}
+    #scg-inline-box .scg-ibox-foot-info{text-align:center!important;font-size:10.5px!important;color:var(--scg-muted)!important;letter-spacing:.02em!important;user-select:none!important;-webkit-user-select:none!important}
+    @media(max-width:420px){#scg-overlay #scg-panel .scg-tpl-gen-row{flex-direction:column!important}#scg-overlay #scg-panel button#scg-gen-template{width:100%!important;min-height:31px!important;height:31px!important}#scg-inline-box .scg-ibox-bar{padding:5px 7px!important;gap:4px!important}#scg-inline-box .scg-ibox-body{padding:5px 9px 8px!important}}
+    @media(max-width:390px){#scg-overlay #scg-panel .scg-entry-checks{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+    /* v1.5.52 — 高清防模糊（阻断酒馆全局 text-shadow / text-stroke / 合成层重采样污染）与三套内置模板切换样式 */
+    #scg-overlay{isolation:auto!important}
+    #scg-overlay,#scg-overlay #scg-panel,#scg-overlay #scg-panel *,#scg-inline-box,#scg-inline-box *,#scg-float-ball,#scg-float-ball *,.scg-toast,#scg-qr-entry,#scg-qr-entry *{text-shadow:none!important;-webkit-text-stroke:0!important;-webkit-font-smoothing:antialiased!important;-moz-osx-font-smoothing:grayscale!important;filter:none!important}
+    #scg-overlay #scg-panel .scg-builtin-tpl-field{margin:0 0 8px!important;padding:8px 9px!important}
+    #scg-overlay #scg-panel .scg-builtin-tpl-checks{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:6px!important;margin-top:4px!important}
+    #scg-overlay #scg-panel button.scg-builtin-pill{display:inline-flex!important;align-items:center!important;justify-content:center!important;gap:4px!important;width:100%!important;min-height:32px!important;height:auto!important;margin:0!important;padding:5px 4px!important;border:1px solid var(--scg-border)!important;border-radius:5px!important;background:var(--scg-card-2)!important;color:var(--scg-text)!important;font-family:inherit!important;font-size:11px!important;font-weight:550!important;line-height:1.25!important;box-shadow:none!important;cursor:pointer!important;white-space:nowrap!important}
+    #scg-overlay #scg-panel button.scg-builtin-pill:hover{border-color:var(--scg-accent)!important;background:var(--scg-hover)!important}
+    #scg-overlay #scg-panel button.scg-builtin-pill.is-base{border-color:color-mix(in srgb,var(--scg-accent) 45%,var(--scg-border))!important}
+    #scg-overlay #scg-panel button.scg-builtin-pill.is-on{background:var(--scg-accent)!important;border-color:var(--scg-accent)!important;color:#fff!important;font-weight:650!important}
+    #scg-overlay #scg-panel .scg-builtin-dot{display:inline-grid!important;place-items:center!important;width:13px!important;height:13px!important;flex:0 0 13px!important;border-radius:999px!important;border:1px solid var(--scg-muted)!important;background:transparent!important;color:transparent!important;font-size:9px!important;line-height:1!important}
+    #scg-overlay #scg-panel button.scg-builtin-pill.is-on .scg-builtin-dot{border-color:rgba(255,255,255,.85)!important;background:rgba(255,255,255,.2)!important;color:#fff!important}
+    #scg-overlay #scg-panel .scg-tpl-source{margin:0 0 6px!important}
+    #scg-overlay #scg-panel .scg-tpl-source-badge{display:inline-flex!important;align-items:center!important;gap:3px!important;padding:3px 8px!important;border-radius:4px!important;background:var(--scg-soft)!important;color:var(--scg-muted)!important;font-size:10.5px!important;line-height:1.35!important}
+    #scg-overlay #scg-panel .scg-tpl-action-row{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:6px!important;margin:7px 0 10px!important;flex-direction:row!important}
+    #scg-overlay #scg-panel .scg-tpl-action-row button{width:100%!important;min-height:32px!important;padding:5px 6px!important;font-size:11px!important;white-space:nowrap!important}
+    #scg-overlay #scg-panel .scg-tpl-action-row button.scg-btn-primary{background:var(--scg-accent)!important;border-color:var(--scg-accent)!important;color:#fff!important;font-weight:600!important}
+    #scg-overlay #scg-panel .scg-tpl-tools-bottom{margin:0 0 9px!important;gap:8px!important}
+    #scg-overlay #scg-panel .scg-sub-label{display:block!important;margin:0 0 5px!important;font-size:10px!important;font-weight:600!important;color:var(--scg-muted)!important;line-height:1.35!important}
+    @media(max-width:380px){#scg-overlay #scg-panel .scg-builtin-tpl-checks{grid-template-columns:1fr!important}#scg-overlay #scg-panel button.scg-builtin-pill{justify-content:flex-start!important;padding:6px 10px!important}}
   `;
   (document.head||document.documentElement).appendChild(st);
 }
@@ -2034,7 +3158,7 @@ function triggerOpenFromEntry(ev,fromMenu){
   if(ev){ev.preventDefault();ev.stopPropagation()}
   setTimeout(()=>{
     if(fromMenu)closeWandMenuCleanly();
-    openPanel();
+    openPanel("main");
   },30);
 }
 
@@ -2083,11 +3207,11 @@ function bindSafeTapEvents(el,fromMenu){
   },true);
 }
 
-/* ==================== 入口 1：魔棒菜单（三端兼容） ==================== */
+/* ==================== 入口 1：魔棒菜单（三端兼容 · 羽毛笔图标 +「下一章」） ==================== */
 function isPageWrapper(el){
   if(!el||el===document.body||el===document.documentElement)return true;
   const badIds=new Set(["sheld","form_sheld","send_form","chat","top-bar","top-settings-holder","scg-overlay","scg-panel","nonQRFormItems","movingDivs"]);
-  if(badIds.has(el.id)||el.closest("#scg-overlay"))return true;
+  if(badIds.has(el.id)||el.closest("#scg-overlay, #top-settings-holder"))return true;
   if(el.querySelector?.("#chat, #send_textarea, #sheld"))return true;
   return false;
 }
@@ -2134,7 +3258,7 @@ function createWandEntryElement(assignPrimaryId){
   item.className="list-group-item flex-container flexGap5 interactable scg-wand-entry";
   item.setAttribute("role","button");
   item.setAttribute("tabindex","0");
-  item.innerHTML='<div class="fa-solid fa-list extensionsMenuExtensionButton"></div><span>剧情选项生成器</span>';
+  item.innerHTML='<div class="fa-solid fa-feather-pointed extensionsMenuExtensionButton"></div><span>下一章</span>';
   bindSafeTapEvents(item,true);
   return item;
 }
@@ -2159,15 +3283,15 @@ function removeWandEntry(){
   document.querySelectorAll("#scg_wand_container, .scg-wand-entry, #scg-entry").forEach(el=>el.remove());
 }
 
-/* ==================== 入口 2：快捷栏（输入框正上方，电脑本地 / 手机本地 / TT 通用） ==================== */
+/* ==================== 入口 2：快捷栏（输入框正上方 · 羽毛笔图标 +「下一章」） ==================== */
 function createQuickBarButton(){
   const btn=document.createElement("div");
   btn.id="scg-qr-entry";
   btn.className="qr--button menu_button interactable scg-qr-btn";
   btn.setAttribute("role","button");
   btn.setAttribute("tabindex","0");
-  btn.setAttribute("title","剧情选项生成器");
-  btn.innerHTML='<i class="fa-solid fa-list"></i><span>剧情选项</span>';
+  btn.setAttribute("title","下一章 · 剧情选项生成器");
+  btn.innerHTML='<i class="fa-solid fa-feather-pointed"></i><span>下一章</span>';
   bindSafeTapEvents(btn,false);
   return btn;
 }
@@ -2233,14 +3357,12 @@ function ensureQuickBarEntry(){
     const btnCs=getComputedStyle(entry);
     const barRect=qrBar.getBoundingClientRect();
     if(btnCs.display!=="none"&&barRect.height>=4){
-      // 原生快捷回复栏正常显示时，移除独立兜底行，避免双栏并存
       document.querySelector("#scg-qr-host-bar")?.remove();
       return;
     }
     entry.remove();
   }
 
-  // 原生 #qr--bar 不存在或处于隐藏状态时，自动回退到输入框正上方的独立快捷栏行
   const point=findAboveInputInsertionPoint();
   if(!point||!point.parent)return;
   let hostBar=document.querySelector("#scg-qr-host-bar");
@@ -2265,7 +3387,7 @@ function removeQuickBarEntry(){
   document.querySelector("#scg-qr-host-bar")?.remove();
 }
 
-/* ==================== 入口 3：悬浮球（仅靠近侧边时自动吸附，中间区域自由停放） ==================== */
+/* ==================== 入口 3：悬浮球（羽毛笔图标 · 靠近侧边自动吸附） ==================== */
 const BALL_SIZE=36;
 const EDGE_SNAP_THRESHOLD=26;
 
@@ -2443,7 +3565,7 @@ function ensureFloatBallEntry(){
   const theme=getTheme();
   if(ball){
     if(ball.dataset.theme!==theme)ball.dataset.theme=theme;
-    if(!ball.querySelector(".fa-list"))ball.innerHTML='<i class="fa-solid fa-list"></i>';
+    if(!ball.querySelector(".fa-feather-pointed"))ball.innerHTML='<i class="fa-solid fa-feather-pointed"></i>';
     return;
   }
   ball=document.createElement("div");
@@ -2451,9 +3573,9 @@ function ensureFloatBallEntry(){
   ball.dataset.theme=theme;
   ball.setAttribute("role","button");
   ball.setAttribute("tabindex","0");
-  ball.setAttribute("aria-label","剧情选项生成器");
-  ball.setAttribute("title","剧情选项生成器");
-  ball.innerHTML='<i class="fa-solid fa-list"></i>';
+  ball.setAttribute("aria-label","下一章 · 剧情选项生成器");
+  ball.setAttribute("title","下一章 · 剧情选项生成器");
+  ball.innerHTML='<i class="fa-solid fa-feather-pointed"></i>';
   applySavedFloatPos(ball);
   bindFloatBallEvents(ball);
   (document.documentElement||document.body).appendChild(ball);
@@ -2482,6 +3604,7 @@ function syncEntries(){
   if(modes.includes("wand"))ensureWandEntry();else removeWandEntry();
   if(modes.includes("qr"))ensureQuickBarEntry();else removeQuickBarEntry();
   if(modes.includes("float"))ensureFloatBallEntry();else removeFloatBallEntry();
+  if(modes.includes("box"))ensureInlineOptionBox();else removeInlineOptionBox();
 }
 
 let scanScheduled=false;
@@ -2494,12 +3617,37 @@ function scheduleScan(){
   });
 }
 
+function hydrateChoicesForCurrentFloor(){
+  try{
+    const ctx=getContextSafe();
+    const curFloor=floorFromContext(ctx);
+    if(curFloor==null)return;
+    const recs=getFloorHistoryRecords(curFloor,true);
+    if(recs.length&&Array.isArray(recs[0].choices)&&recs[0].choices.length){
+      choices=recs[0].choices.map(x=>({...x}));
+      choicesFloor=curFloor;
+      lastStatusText=`已载入本层 ${choices.length} 个剧情选项 · 剧情楼层 ${curFloor}`;
+    }
+  }catch(e){}
+}
+
 function boot(){
   initInputBridge();
+  hydrateChoicesForCurrentFloor();
+  syncPromptInjectionState();
   syncEntries();
   const root=document.body||document.documentElement;
   if(root){
-    new MutationObserver(scheduleScan).observe(root,{childList:true,subtree:true});
+    new MutationObserver(mutations=>{
+      if(stProseGenPending&&syncArmedForCurrentGen)scheduleStreamMask();
+      const hasExternal=mutations.some(m=>{
+        const t=m.target;
+        if(!t||t.nodeType!==1)return true;
+        if(t.closest?.("#scg-overlay, #scg-inline-box, #scg-float-ball, #scg-qr-host-bar, .scg-toast"))return false;
+        return true;
+      });
+      if(hasExternal)scheduleScan();
+    }).observe(root,{childList:true,subtree:true});
   }
   setTimeout(syncEntries,600);
   setTimeout(syncEntries,1800);
