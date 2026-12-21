@@ -892,8 +892,17 @@
 .mes.editing #scg-inline-box{
   display:none!important;
 }
+.scg-mes-wrap-host{
+  flex-wrap:wrap!important;
+}
 #scg-inline-box{
   display:block!important;
+  position:relative!important;
+  clear:both!important;
+  order:99999!important;
+  flex:0 0 100%!important;
+  grid-column:1 / -1!important;
+  align-self:stretch!important;
   width:100%!important;
   margin:12px 0 4px!important;
   padding:0!important;
@@ -1381,4 +1390,93 @@ scg_choices{
     justify-content:flex-start!important;
     padding:6px 10px!important;
   }
+}
+
+/* v1.5.57 — Multi-Slot Custom Prompt Schemes (up to 20 named slots) */
+#scg-overlay #scg-panel .scg-custom-scheme-field{
+  margin:0 0 8px!important;
+  padding:8px 9px!important;
+}
+#scg-overlay #scg-panel .scg-custom-scheme-field>span b{
+  color:var(--scg-text)!important;
+  font-weight:700!important;
+}
+#scg-overlay #scg-panel .scg-scheme-bar{
+  display:flex!important;
+  align-items:stretch!important;
+  gap:5px!important;
+  margin-top:4px!important;
+}
+#scg-overlay #scg-panel .scg-scheme-bar select#scg-scheme-select{
+  flex:1 1 auto!important;
+  min-width:0!important;
+  width:auto!important;
+  min-height:31px!important;
+  height:31px!important;
+  padding:4px 8px!important;
+  font-size:11px!important;
+}
+#scg-overlay #scg-panel .scg-scheme-bar button{
+  flex:0 0 auto!important;
+  width:auto!important;
+  min-height:31px!important;
+  height:31px!important;
+  margin:0!important;
+  padding:0 9px!important;
+  border-radius:4px!important;
+  font-size:10.5px!important;
+  font-weight:600!important;
+  white-space:nowrap!important;
+}
+#scg-overlay #scg-panel button#scg-scheme-new{
+  background:var(--scg-soft)!important;
+  border:1px solid color-mix(in srgb,var(--scg-accent) 45%,var(--scg-border))!important;
+  color:var(--scg-text)!important;
+}
+#scg-overlay #scg-panel button#scg-scheme-new:hover:not(:disabled){
+  border-color:var(--scg-accent)!important;
+  background:var(--scg-hover)!important;
+}
+#scg-overlay #scg-panel button#scg-scheme-del{
+  background:var(--scg-card)!important;
+  border:1px solid var(--scg-border)!important;
+  color:#b4534b!important;
+}
+#scg-overlay #scg-panel button#scg-scheme-del:hover{
+  border-color:#b4534b!important;
+  background:rgba(180,83,75,.08)!important;
+}
+#scg-overlay #scg-panel .scg-scheme-bar button[hidden],
+#scg-overlay #scg-panel .scg-scheme-name-row[hidden]{
+  display:none!important;
+}
+#scg-overlay #scg-panel .scg-scheme-name-row{
+  display:flex!important;
+  align-items:center!important;
+  gap:6px!important;
+  margin-top:6px!important;
+}
+#scg-overlay #scg-panel .scg-scheme-name-lbl{
+  flex:0 0 auto!important;
+  font-size:10.5px!important;
+  font-weight:600!important;
+  color:var(--scg-muted)!important;
+  white-space:nowrap!important;
+}
+#scg-overlay #scg-panel .scg-scheme-name-row input#scg-scheme-name{
+  flex:1 1 auto!important;
+  min-width:0!important;
+  width:auto!important;
+  min-height:30px!important;
+  height:30px!important;
+  padding:4px 8px!important;
+  font-size:11px!important;
+}
+
+/* v1.5.58 — Unified Built-in + Custom Scheme Dropdown Hint */
+#scg-overlay #scg-panel .scg-scheme-hint{
+  margin:5px 1px 0!important;
+  font-size:10px!important;
+  line-height:1.35!important;
+  color:var(--scg-muted)!important;
 }

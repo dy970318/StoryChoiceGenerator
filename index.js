@@ -1,6 +1,6 @@
 (()=>{
 "use strict";
-console.log("[NextChapter / StoryChoiceGenerator] v1.5.55 Loaded · Same-Floor Regenerate/Swipe Fingerprint Binding & Clean Inline Box Reset · 3-Platform Universal");
+console.log("[NextChapter / StoryChoiceGenerator] v1.5.58 Loaded · Unified Prompt Scheme Dropdown & TT Beautification Theme Bottom Order Fix · 3-Platform Universal");
 
 const STORAGE={
   history:"scg-history",
@@ -19,12 +19,17 @@ const STORAGE={
   displayMode:"scg-display-mode",
   autoGenerate:"scg-auto-generate",
   genTiming:"scg-gen-timing",
-  builtinPreset:"scg-builtin-preset"
+  builtinPreset:"scg-builtin-preset",
+  customSchemes:"scg-custom-schemes",
+  activeSchemeId:"scg-active-scheme-id",
+  boxMountMode:"scg-box-mount-mode"
 };
 
 const VALID_ENTRY_MODES=["wand","qr","float","box"];
 const VALID_GEN_TIMINGS=["manual","after","sync"];
 const VALID_BUILTIN_PRESETS=["plot","user","mix"];
+const VALID_BOX_MOUNT_MODES=["auto","outer"];
+const MAX_CUSTOM_SCHEMES=20;
 const SCG_SYNC_PROMPT_KEY="scg_next_chapter_sync_inject";
 const SCG_SYNC_OPEN_TAG="<scg_choices>";
 const SCG_SYNC_CLOSE_TAG="</scg_choices>";
@@ -193,16 +198,46 @@ let choices=[],selected=[],generating=false,currentHistory=0,currentPage="main";
 let choicesFloor=null,inlineCollapsed=true,inlineMountedKey="",inlineHistoryFloor=null,inlineHistoryIdx=0,inlineActiveBranchKey="";
 let stProseGenPending=false,stProseGenStopped=false,lastAutoGenSignature="",autoGenTimer=null;
 let syncArmedForCurrentGen=false,syncExtractedInThisGen=false,streamMaskScheduled=false;
-let generatingTemplate=false,lastTplTopic="",lastTplGenStatus="";
+let generatingTemplate=false,lastTplTopic="",lastTplGenStatus="",tplDraftNewMode=false,tplDraftName="";
 let lastPresetScan={checked:false,presetName:"",candidates:[],activeId:"",message:""};
 let lastStatusText="等待生成...";
 const DEFAULT_READ_FLOORS=10, DEFAULT_HISTORY_LIMIT=20, DEFAULT_HISTORY_FLOOR_GAP=10;
 
 function migrateLegacySettings(){
   const saved=storageGet(STORAGE.template);
-  if(saved===LEGACY_DEFAULT_TEMPLATE||saved===PREVIOUS_DEFAULT_TEMPLATE||saved===PREVIOUS_LENS_TEMPLATE||saved===DEFAULT_TEMPLATE){
+  if(saved===LEGACY_DEFAULT_TEMPLATE||saved===PREVIOUS_DEFAULT_TEMPLATE||saved===PREVIOUS_LENS_TEMPLATE||saved===DEFAULT_TEMPLATE||saved===USER_RP_TEMPLATE||saved===MIX_PLOT_USER_TEMPLATE){
     storageRemove(STORAGE.template);
     storageRemove(STORAGE.templateMeta);
+  }
+  if(storageGet(STORAGE.customSchemes)===null){
+    const legacyCustom=storageGet(STORAGE.template);
+    if(legacyCustom&&legacyCustom.trim()){
+      let legacyMeta={source:"manual",label:""};
+      try{
+        const m=JSON.parse(storageGet(STORAGE.templateMeta,"null")||"null");
+        if(m&&typeof m==="object")legacyMeta=m;
+      }catch(e){}
+      const autoName=legacyMeta.source==="preset"&&legacyMeta.label
+        ?`预设 · ${String(legacyMeta.label).slice(0,24)}`
+        :legacyMeta.source==="ai"&&legacyMeta.label
+          ?`AI · ${String(legacyMeta.label).slice(0,24)}`
+          :"自定义方案 1";
+      const firstId="sch_"+Date.now().toString(36);
+      const firstScheme={
+        id:firstId,
+        name:autoName,
+        content:legacyCustom,
+        source:legacyMeta.source||"manual",
+        updatedAt:Date.now()
+      };
+      storageSet(STORAGE.customSchemes,JSON.stringify([firstScheme]));
+      storageSet(STORAGE.activeSchemeId,firstId);
+      storageRemove(STORAGE.template);
+      storageRemove(STORAGE.templateMeta);
+    }else{
+      storageSet(STORAGE.customSchemes,"[]");
+      storageSet(STORAGE.activeSchemeId,"");
+    }
   }
   if(storageGet(STORAGE.entryModes)===null){
     const legacyMode=storageGet(STORAGE.entryMode);
@@ -243,6 +278,9 @@ function getHistory(){try{return JSON.parse(storageGet(STORAGE.history,"[]")||"[
 function getHistoryLimit(){const n=Number(storageGet(STORAGE.historyLimit,DEFAULT_HISTORY_LIMIT));return Number.isFinite(n)&&n>0?n:DEFAULT_HISTORY_LIMIT}
 function getHistoryFloorGap(){const n=Number(storageGet(STORAGE.historyFloorGap,DEFAULT_HISTORY_FLOOR_GAP));return Number.isFinite(n)&&n>0?n:DEFAULT_HISTORY_FLOOR_GAP}
 function setHistory(h){const limit=getHistoryLimit();storageSet(STORAGE.history,JSON.stringify((Array.isArray(h)?h:[]).slice(0,limit)))}
+function normalizeTplCompare(s){
+  return String(s||"").replace(/\r/g,"").trim();
+}
 function getBuiltinPresetKey(){
   const k=storageGet(STORAGE.builtinPreset,"plot");
   return VALID_BUILTIN_PRESETS.includes(k)?k:"plot";
@@ -250,15 +288,53 @@ function getBuiltinPresetKey(){
 function getActiveBuiltinObj(){
   return BUILTIN_PRESET_MAP[getBuiltinPresetKey()]||BUILTIN_PRESET_MAP.plot;
 }
-function hasCustomTemplateSaved(){
-  return Boolean((storageGet(STORAGE.template)||"").trim());
-}
 function findMatchingBuiltinKey(txt){
-  const norm=String(txt||"").replace(/\r/g,"").trim();
+  const norm=normalizeTplCompare(txt);
   for(const k of VALID_BUILTIN_PRESETS){
-    if(BUILTIN_PRESET_MAP[k].template.replace(/\r/g,"").trim()===norm)return k;
+    if(normalizeTplCompare(BUILTIN_PRESET_MAP[k].template)===norm)return k;
   }
   return null;
+}
+function getCustomSchemes(){
+  try{
+    const arr=JSON.parse(storageGet(STORAGE.customSchemes,"[]")||"[]");
+    if(!Array.isArray(arr))return [];
+    return arr
+      .filter(x=>x&&typeof x==="object"&&typeof x.id==="string"&&x.id&&typeof x.content==="string"&&x.content.trim())
+      .slice(0,MAX_CUSTOM_SCHEMES)
+      .map((x,idx)=>({
+        id:x.id,
+        name:String(x.name||`自定义方案 ${idx+1}`).trim()||`自定义方案 ${idx+1}`,
+        content:x.content,
+        source:x.source||"manual",
+        updatedAt:Number(x.updatedAt)||0
+      }));
+  }catch(e){
+    return [];
+  }
+}
+function setCustomSchemes(list){
+  const clean=(Array.isArray(list)?list:[]).slice(0,MAX_CUSTOM_SCHEMES);
+  storageSet(STORAGE.customSchemes,JSON.stringify(clean));
+}
+function getActiveCustomScheme(){
+  const id=String(storageGet(STORAGE.activeSchemeId,"")||"");
+  if(!id)return null;
+  return getCustomSchemes().find(s=>s.id===id)||null;
+}
+function hasCustomTemplateSaved(){
+  return Boolean(getActiveCustomScheme());
+}
+function generateNextSchemeName(prefix="自定义方案"){
+  const existingNames=new Set(getCustomSchemes().map(s=>s.name.trim()));
+  for(let n=1;n<=MAX_CUSTOM_SCHEMES+10;n++){
+    const cand=`${prefix} ${n}`;
+    if(!existingNames.has(cand))return cand;
+  }
+  return `${prefix} ${Date.now().toString().slice(-4)}`;
+}
+function isAutoPlaceholderSchemeName(name){
+  return /^自定义方案\s*\d+$/.test(String(name||"").trim());
 }
 function resetPresetScanHighlightOnBuiltin(){
   lastPresetScan.activeId="";
@@ -272,44 +348,138 @@ function resetPresetScanHighlightOnBuiltin(){
 function selectBuiltinPreset(key){
   const next=VALID_BUILTIN_PRESETS.includes(key)?key:"plot";
   storageSet(STORAGE.builtinPreset,next);
+  // 切回内置模板仅取消当前激活的自定义方案 ID，绝不删除用户已保存的自定义方案列表！
+  storageSet(STORAGE.activeSchemeId,"");
   storageRemove(STORAGE.template);
   storageRemove(STORAGE.templateMeta);
+  tplDraftNewMode=false;
+  tplDraftName="";
   resetPresetScanHighlightOnBuiltin();
   if(typeof syncPromptInjectionState==="function")syncPromptInjectionState();
   return BUILTIN_PRESET_MAP[next];
 }
+function activateCustomScheme(id){
+  const target=getCustomSchemes().find(s=>s.id===id);
+  if(!target)return null;
+  storageSet(STORAGE.activeSchemeId,target.id);
+  tplDraftNewMode=false;
+  tplDraftName="";
+  if(target.source!=="preset")resetPresetScanHighlightOnBuiltin();
+  if(typeof syncPromptInjectionState==="function")syncPromptInjectionState();
+  return target;
+}
+function upsertOrCreateCustomScheme({name,content,source="manual",targetId="",reuseSameName=false}){
+  const cleanContent=String(content||"");
+  if(!cleanContent.trim())return {ok:false,reason:"empty"};
+  const schemes=getCustomSchemes();
+  const desiredName=(String(name||"").trim().slice(0,36))||generateNextSchemeName();
+
+  if(targetId){
+    const idx=schemes.findIndex(s=>s.id===targetId);
+    if(idx>=0){
+      schemes[idx]={
+        ...schemes[idx],
+        name:desiredName,
+        content:cleanContent,
+        source:source||schemes[idx].source||"manual",
+        updatedAt:Date.now()
+      };
+      setCustomSchemes(schemes);
+      storageSet(STORAGE.activeSchemeId,schemes[idx].id);
+      tplDraftNewMode=false;
+      tplDraftName="";
+      if(typeof syncPromptInjectionState==="function")syncPromptInjectionState();
+      return {ok:true,mode:"updated",scheme:schemes[idx]};
+    }
+  }
+
+  if(reuseSameName){
+    const sameIdx=schemes.findIndex(s=>s.name===desiredName);
+    if(sameIdx>=0){
+      schemes[sameIdx]={
+        ...schemes[sameIdx],
+        content:cleanContent,
+        source:source||schemes[sameIdx].source||"manual",
+        updatedAt:Date.now()
+      };
+      setCustomSchemes(schemes);
+      storageSet(STORAGE.activeSchemeId,schemes[sameIdx].id);
+      tplDraftNewMode=false;
+      tplDraftName="";
+      if(typeof syncPromptInjectionState==="function")syncPromptInjectionState();
+      return {ok:true,mode:"updated",scheme:schemes[sameIdx]};
+    }
+  }
+
+  if(schemes.length>=MAX_CUSTOM_SCHEMES){
+    return {ok:false,reason:"limit"};
+  }
+
+  const newScheme={
+    id:"sch_"+Date.now().toString(36)+"_"+Math.random().toString(36).slice(2,6),
+    name:desiredName,
+    content:cleanContent,
+    source:source||"manual",
+    updatedAt:Date.now()
+  };
+  schemes.push(newScheme);
+  setCustomSchemes(schemes);
+  storageSet(STORAGE.activeSchemeId,newScheme.id);
+  tplDraftNewMode=false;
+  tplDraftName="";
+  if(typeof syncPromptInjectionState==="function")syncPromptInjectionState();
+  return {ok:true,mode:"created",scheme:newScheme};
+}
+function deleteCustomScheme(id){
+  const schemes=getCustomSchemes();
+  const target=schemes.find(s=>s.id===id);
+  if(!target)return null;
+  const nextList=schemes.filter(s=>s.id!==id);
+  setCustomSchemes(nextList);
+  if(String(storageGet(STORAGE.activeSchemeId,"")||"")===id){
+    storageSet(STORAGE.activeSchemeId,"");
+  }
+  tplDraftNewMode=false;
+  tplDraftName="";
+  resetPresetScanHighlightOnBuiltin();
+  if(typeof syncPromptInjectionState==="function")syncPromptInjectionState();
+  return target;
+}
+function hasUnsavedEditsInTextarea(ta){
+  if(!ta)return false;
+  const cur=normalizeTplCompare(ta.value);
+  if(!cur)return false;
+  if(findMatchingBuiltinKey(cur))return false;
+  if(getCustomSchemes().some(s=>normalizeTplCompare(s.content)===cur))return false;
+  return true;
+}
 function getTemplate(){
-  const custom=storageGet(STORAGE.template);
-  if(custom&&custom.trim())return custom;
+  const active=getActiveCustomScheme();
+  if(active&&active.content.trim())return active.content;
   return getActiveBuiltinObj().template;
 }
 function getTemplateMeta(){
-  if(!hasCustomTemplateSaved()){
+  const active=getActiveCustomScheme();
+  if(!active){
     const b=getActiveBuiltinObj();
     return {source:"default",label:b.label,presetKey:b.key};
   }
-  try{
-    const m=JSON.parse(storageGet(STORAGE.templateMeta,"null")||"null");
-    if(m&&typeof m==="object"&&m.source)return m;
-  }catch(e){}
-  return {source:"manual",label:""};
-}
-function setTemplate(v,meta={source:"manual",label:""}){
-  storageSet(STORAGE.template,v);
-  storageSet(STORAGE.templateMeta,JSON.stringify(meta||{source:"manual",label:""}));
-  if(typeof syncPromptInjectionState==="function")syncPromptInjectionState();
+  return {source:active.source||"manual",label:active.name,schemeId:active.id};
 }
 function clearCustomTemplate(){
-  storageRemove(STORAGE.template);
-  storageRemove(STORAGE.templateMeta);
+  // 「恢复默认」仅切回上方选中的内置默认模板，保留所有已保存的自定义方案不丢失
+  storageSet(STORAGE.activeSchemeId,"");
+  tplDraftNewMode=false;
+  tplDraftName="";
   if(typeof syncPromptInjectionState==="function")syncPromptInjectionState();
 }
 function formatTemplateSourceLabel(){
-  const m=getTemplateMeta();
-  if(m.source==="default")return `内置模板 · ${m.label||"剧情推进"}`;
-  if(m.source==="preset")return `当前预设条目${m.label?`「${m.label}」`:""}`;
-  if(m.source==="ai")return `智能生成模板${m.label?`（${m.label}）`:""}`;
-  return "手动自定义模板";
+  const active=getActiveCustomScheme();
+  if(!active){
+    const b=getActiveBuiltinObj();
+    return `内置模板 · ${b.label||"剧情推进"}`;
+  }
+  return `自定义方案 · 「${active.name}」`;
 }
 function getTheme(){const t=storageGet(STORAGE.theme);return ["day","night","st"].includes(t)?t:"day"}
 function getEntryModes(){
@@ -354,6 +524,18 @@ function setGenTiming(mode){
 }
 function getAutoGenerate(){
   return getGenTiming()!=="manual";
+}
+function getBoxMountMode(){
+  const m=storageGet(STORAGE.boxMountMode,"auto");
+  return VALID_BOX_MOUNT_MODES.includes(m)?m:"auto";
+}
+function setBoxMountMode(mode){
+  const next=VALID_BOX_MOUNT_MODES.includes(mode)?mode:"auto";
+  storageSet(STORAGE.boxMountMode,next);
+  inlineMountedKey="";
+  ensureInlineOptionBox();
+  renderInlineBoxContent();
+  return next;
 }
 function getReadFloors(){const n=Number(storageGet(STORAGE.readFloors,DEFAULT_READ_FLOORS));return Number.isFinite(n)&&n>0?n:DEFAULT_READ_FLOORS}
 function getApiProfiles(){try{return JSON.parse(storageGet(STORAGE.apiProfiles,"[]")||"[]")}catch(e){return []}}
@@ -862,6 +1044,7 @@ async function generateSmartTemplate(){
     }
     if(src)src.textContent=formatTemplateSourceLabel();
     refreshBuiltinTplPillsDom();
+    refreshCustomSchemeDom();
     refreshScrollContainer();
     requestAnimationFrame(refreshScrollContainer);
   };
@@ -874,11 +1057,26 @@ async function generateSmartTemplate(){
     const cleaned=cleanSmartTemplateOutput(raw);
     if(!cleaned||cleaned.length<40)throw new Error("模型返回的模板内容为空或过短");
     const shortLabel=topic.length>16?topic.slice(0,16)+"…":topic;
-    setTemplate(cleaned,{source:"ai",label:shortLabel});
-    lastTplGenStatus=`已智能生成并保存「${shortLabel}」提示词模板，可直接在下方微调或直接使用。`;
+    const nameInput=document.querySelector("#scg-scheme-name");
+    const typedDraftName=tplDraftNewMode?(nameInput?.value||tplDraftName||"").trim():"";
+    const schemeName=(typedDraftName&&!isAutoPlaceholderSchemeName(typedDraftName))
+      ?typedDraftName
+      :`AI · ${shortLabel}`;
+    const saveRes=upsertOrCreateCustomScheme({
+      name:schemeName,
+      content:cleaned,
+      source:"ai",
+      reuseSameName:!tplDraftNewMode
+    });
     const liveTa=document.querySelector("#scg-template");
     if(liveTa)liveTa.value=cleaned;
-    showToast(`提示词模板已生成并应用`);
+    if(saveRes.ok){
+      lastTplGenStatus=`已智能生成并存为方案「${saveRes.scheme.name}」，可直接在编辑框微调或随时切换。`;
+      showToast(`已生成并存为方案：「${saveRes.scheme.name}」`,3000);
+    }else{
+      lastTplGenStatus=`已生成「${shortLabel}」模板并填入编辑框（自定义方案已满 ${MAX_CUSTOM_SCHEMES} 套，请删除旧方案或选定一套已有方案后点「保存方案」覆盖）。`;
+      showToast(`已填入编辑框（自定义方案已满 ${MAX_CUSTOM_SCHEMES} 套，请先清理旧方案再保存）`,3800);
+    }
   }catch(e){
     lastTplGenStatus="生成提示词失败："+(e?.message||e);
     showToast("智能生成提示词失败",4000);
@@ -1353,27 +1551,46 @@ async function extractChoicePromptFromCurrentPreset(){
 
 function applyExtractedPresetCandidate(cand,presetName,allCandidates,announceToast=true){
   if(!cand)return;
-  setTemplate(cand.content,{source:"preset",label:cand.name});
+  const nameInput=document.querySelector("#scg-scheme-name");
+  const typedDraftName=tplDraftNewMode?(nameInput?.value||tplDraftName||"").trim():"";
+  const autoPresetSchemeName=`预设 · ${cand.name}`.slice(0,36);
+  const schemeName=(typedDraftName&&!isAutoPlaceholderSchemeName(typedDraftName))
+    ?typedDraftName
+    :autoPresetSchemeName;
+
+  const saveRes=upsertOrCreateCustomScheme({
+    name:schemeName,
+    content:cand.content,
+    source:"preset",
+    reuseSameName:!tplDraftNewMode
+  });
+
   const ta=document.querySelector("#scg-template");
   if(ta)ta.value=cand.content;
   const src=document.querySelector("#scg-tpl-source-text");
   if(src)src.textContent=formatTemplateSourceLabel();
   refreshBuiltinTplPillsDom();
+  refreshCustomSchemeDom();
 
   const extraNote=cand.isSubBlock?"（已自动解包提取选项模块）":(!cand.enabled?"（预设内当前未启用）":"");
   const multiNote=allCandidates.length>1?` · 共检测到 ${allCandidates.length} 个相关条目，可点击下方标签切换`:"";
+  const slotNote=saveRes.ok?`（已存为方案「${saveRes.scheme.name}」）`:`（方案已满 ${MAX_CUSTOM_SCHEMES} 套，已填入编辑框待保存）`;
   lastPresetScan={
     checked:true,
     presetName:presetName||"",
     candidates:allCandidates,
     activeId:cand.id,
-    message:`已提取预设${presetName?`「${presetName}」`:""}条目：「${cand.name}」${extraNote}${multiNote}`
+    message:`已提取预设${presetName?`「${presetName}」`:""}条目：「${cand.name}」${extraNote}${slotNote}${multiNote}`
   };
   renderPresetScanResult();
   if(announceToast){
-    showToast(allCandidates.length>1
-      ?`已提取「${cand.name}」（共找到 ${allCandidates.length} 个相关条目）`
-      :`已提取当前预设条目：「${cand.name}」`,3600);
+    if(saveRes.ok){
+      showToast(allCandidates.length>1
+        ?`已提取并存为方案「${saveRes.scheme.name}」（共 ${allCandidates.length} 个相关条目）`
+        :`已提取并存为方案：「${saveRes.scheme.name}」`,3400);
+    }else{
+      showToast(`已提取至编辑框（自定义方案已满 ${MAX_CUSTOM_SCHEMES} 套，请删除旧方案后保存）`,3800);
+    }
   }
 }
 
@@ -1579,39 +1796,116 @@ function historyPage(){
   <div id="scg-history-list"></div></div>`;
 }
 function refreshBuiltinTplPillsDom(){
-  const isCustom=hasCustomTemplateSaved();
-  const activeKey=getBuiltinPresetKey();
-  document.querySelectorAll("#scg-builtin-tpl-checks [data-builtin-tpl]").forEach(btn=>{
-    const key=btn.dataset.builtinTpl;
-    const isActive=!isCustom&&key===activeKey;
-    const isBaseSelected=isCustom&&key===activeKey;
-    btn.classList.toggle("is-on",isActive);
-    btn.classList.toggle("is-base",isBaseSelected);
-    btn.setAttribute("aria-pressed",String(isActive));
-    const dot=btn.querySelector(".scg-builtin-dot");
-    if(dot)dot.textContent=isActive?"✓":"";
-  });
+  // 已合并至单一下拉菜单 #scg-scheme-select，保留空函数兼容异步调用点
+}
+
+function buildUnifiedSchemeSelectOptionsHtml(schemes,activeScheme){
+  const activeBuiltinKey=getBuiltinPresetKey();
+  const isBuiltinActive=!tplDraftNewMode&&!activeScheme;
+  const parts=[];
+
+  if(tplDraftNewMode){
+    parts.push(`<option value="__draft__" selected>✨ 新建方案草稿（填写后点「保存方案」生效）</option>`);
+  }
+
+  const builtinOpts=VALID_BUILTIN_PRESETS.map(k=>{
+    const it=BUILTIN_PRESET_MAP[k];
+    const sel=isBuiltinActive&&activeBuiltinKey===it.key;
+    const displayLabel=`内置 · ${it.pillLabel}`;
+    return `<option value="builtin:${escapeHtml(it.key)}" ${sel?"selected":""}>${escapeHtml(displayLabel)}</option>`;
+  }).join("");
+  parts.push(`<optgroup label="内置默认模板">${builtinOpts}</optgroup>`);
+
+  if(schemes.length){
+    const customOpts=schemes.map(s=>{
+      const sel=!tplDraftNewMode&&activeScheme&&activeScheme.id===s.id;
+      return `<option value="custom:${escapeHtml(s.id)}" ${sel?"selected":""}>自定义 · ${escapeHtml(s.name)}</option>`;
+    }).join("");
+    parts.push(`<optgroup label="我的自定义方案（${schemes.length}/${MAX_CUSTOM_SCHEMES}）">${customOpts}</optgroup>`);
+  }
+
+  return parts.join("");
+}
+
+function refreshCustomSchemeDom(preserveTypedName=false){
+  const schemes=getCustomSchemes();
+  const activeScheme=getActiveCustomScheme();
+  const countEl=document.querySelector("#scg-scheme-count");
+  if(countEl)countEl.textContent=schemes.length?` · 已存 ${schemes.length}/${MAX_CUSTOM_SCHEMES} 套自定义`:"";
+
+  const selEl=document.querySelector("#scg-scheme-select");
+  if(selEl){
+    selEl.innerHTML=buildUnifiedSchemeSelectOptionsHtml(schemes,activeScheme);
+  }
+  const newBtn=document.querySelector("#scg-scheme-new");
+  if(newBtn){
+    newBtn.disabled=tplDraftNewMode;
+  }
+  const delBtn=document.querySelector("#scg-scheme-del");
+  if(delBtn){
+    delBtn.hidden=Boolean(tplDraftNewMode||!activeScheme);
+  }
+  const cancelBtn=document.querySelector("#scg-scheme-cancel-draft");
+  if(cancelBtn){
+    cancelBtn.hidden=!tplDraftNewMode;
+  }
+
+  const nameRow=document.querySelector("#scg-scheme-name-row");
+  const nameLbl=document.querySelector("#scg-scheme-name-lbl");
+  const nameInput=document.querySelector("#scg-scheme-name");
+  const ta=document.querySelector("#scg-template");
+  const editedFromBuiltin=!tplDraftNewMode&&!activeScheme&&ta&&normalizeTplCompare(ta.value)!==""&&!findMatchingBuiltinKey(ta.value);
+
+  if(nameRow){
+    const showRow=Boolean(tplDraftNewMode||activeScheme||editedFromBuiltin);
+    nameRow.hidden=!showRow;
+    if(nameLbl){
+      nameLbl.textContent=tplDraftNewMode?"新方案名":(activeScheme?"方案名称":"另存名称");
+    }
+    if(nameInput&&!preserveTypedName){
+      if(tplDraftNewMode){
+        nameInput.value=tplDraftName||generateNextSchemeName();
+      }else if(activeScheme){
+        nameInput.value=activeScheme.name;
+      }else if(editedFromBuiltin){
+        if(!nameInput.value.trim())nameInput.value=generateNextSchemeName();
+      }else{
+        nameInput.value="";
+      }
+    }
+  }
+
+  const saveBtn=document.querySelector("#scg-save-template");
+  if(saveBtn){
+    saveBtn.textContent=(tplDraftNewMode||editedFromBuiltin)?"保存新方案":"保存方案";
+  }
 }
 
 function templatePage(){
   const genBtnHtml=generatingTemplate
     ?`<i class="fa-solid fa-arrows-rotate fa-spin"></i><span>生成中…</span>`
     :`<i class="fa-solid fa-feather-pointed"></i><span>生成提示词</span>`;
-  const isCustom=hasCustomTemplateSaved();
-  const activeKey=getBuiltinPresetKey();
-  const presetItems=VALID_BUILTIN_PRESETS.map(k=>BUILTIN_PRESET_MAP[k]);
+  const schemes=getCustomSchemes();
+  const activeScheme=getActiveCustomScheme();
+  const countSuffix=schemes.length?` · 已存 ${schemes.length}/${MAX_CUSTOM_SCHEMES} 套自定义`:"";
   return `<div class="scg-page"><div class="scg-page-head"><button class="scg-back" type="button">← 返回</button><b>提示词模板</b></div>
-  <div class="scg-field scg-builtin-tpl-field">
-    <span>内置默认模板（点击切换并载入下方编辑框）</span>
-    <div class="scg-builtin-tpl-checks" id="scg-builtin-tpl-checks">${presetItems.map(it=>{
-      const on=!isCustom&&activeKey===it.key;
-      const base=isCustom&&activeKey===it.key;
-      return `<button type="button" class="scg-builtin-pill${on?" is-on":""}${base?" is-base":""}" data-builtin-tpl="${it.key}" aria-pressed="${on}" title="${escapeHtml(it.desc)}"><span class="scg-builtin-dot">${on?"✓":""}</span><span class="scg-builtin-label">${escapeHtml(it.pillLabel)}</span></button>`;
-    }).join("")}</div>
+  <div class="scg-field scg-custom-scheme-field">
+    <span>当前模板方案（内置默认 + 自定义方案<em id="scg-scheme-count" style="font-style:normal">${escapeHtml(countSuffix)}</em>）</span>
+    <div class="scg-scheme-bar">
+      <select id="scg-scheme-select" aria-label="选择内置模板或自定义方案">${buildUnifiedSchemeSelectOptionsHtml(schemes,activeScheme)}</select>
+      <button id="scg-scheme-new" type="button" ${tplDraftNewMode?"disabled":""} title="新建一套自定义提示词方案">＋ 新建</button>
+      <button id="scg-scheme-del" type="button" ${(!tplDraftNewMode&&activeScheme)?"":"hidden"} title="删除当前自定义方案">删除</button>
+      <button id="scg-scheme-cancel-draft" type="button" ${tplDraftNewMode?"":"hidden"} title="取消新建方案">取消</button>
+    </div>
+    <div class="scg-scheme-hint">• 内置：剧情推进 / 扮演 user / 剧情+扮演混合 ｜ 我的自定义方案</div>
+    <div id="scg-scheme-name-row" class="scg-scheme-name-row" ${(tplDraftNewMode||activeScheme)?"":"hidden"}>
+      <span id="scg-scheme-name-lbl" class="scg-scheme-name-lbl">${tplDraftNewMode?"新方案名":"方案名称"}</span>
+      <input id="scg-scheme-name" type="text" maxlength="36" value="${escapeHtml(tplDraftNewMode?(tplDraftName||generateNextSchemeName()):(activeScheme?.name||""))}" placeholder="输入方案名称（如：古风权谋、恋爱日常、预设提取）…">
+    </div>
   </div>
   <div class="scg-tpl-source"><span class="scg-tpl-source-badge">当前生效：<strong id="scg-tpl-source-text">${escapeHtml(formatTemplateSourceLabel())}</strong></span></div>
-  <textarea id="scg-template" spellcheck="false" placeholder="在此直接查看、修改或粘贴自定义提示词模板，修改后点击「保存模板」即可生效…"></textarea>
-  <div class="scg-row scg-tpl-action-row"><button id="scg-save-template" class="scg-btn-primary" type="button">保存模板</button><button id="scg-default-template" type="button">恢复默认</button><button id="scg-clear-template-input" type="button">清空输入框</button></div>
+  <textarea id="scg-template" spellcheck="false" placeholder="在此输入、粘贴或微调提示词内容；也可通过下方「读取当前预设」或「智能生成」自动填入，完成后点击「保存方案」即可生效…"></textarea>
+  <div class="scg-row scg-tpl-action-row"><button id="scg-save-template" class="scg-btn-primary" type="button">${tplDraftNewMode?"保存新方案":"保存方案"}</button><button id="scg-default-template" type="button">恢复默认</button><button id="scg-clear-template-input" type="button">清空输入框</button></div>
   <div class="scg-tpl-tools scg-tpl-tools-bottom">
     <div class="scg-preset-box">
       <span class="scg-sub-label">读取当前预设</span>
@@ -1627,7 +1921,7 @@ function templatePage(){
       <div id="scg-tpl-gen-status" class="scg-tpl-gen-status" ${lastTplGenStatus?"":"hidden"}>${escapeHtml(lastTplGenStatus)}</div>
     </div>
   </div>
-  <div class="scg-note"><b>说明</b><br>• 点击上方三套<b>内置默认模板</b>可直接切换生成侧重点，并把完整提示词载入编辑框；你可以在此基础上随意改字并点<b>「保存模板」</b>。<br>• <b>「恢复默认」</b>会放弃自定义修改，重置回上方当前选中的内置模板原文；<b>「清空输入框」</b>仅清空编辑框便于重新手写或粘贴（未点保存前不会覆盖已生效模板）。</div></div>`;
+  <div class="scg-note"><b>说明</b><br>• 下拉菜单已整合 3 套<b>内置默认模板</b>与最多 <b>${MAX_CUSTOM_SCHEMES} 套自定义方案</b>，点击「＋ 新建」可自由创建命名；使用「读取预设」或「智能生成」也会自动存为新方案，互不覆盖。<br>• 在编辑框修改后点<b>「保存方案」</b>可更新或另存，点<b>「恢复默认」</b>可随时切回内置模板（已保存的自定义方案不会丢失）。</div></div>`;
 }
 function basicPage(){
   const mode=getApiMode(),ps=getApiProfiles(),active=getActiveApi();
@@ -1655,6 +1949,10 @@ function basicPage(){
       <button type="button" class="scg-entry-check${genTiming==="sync"?" is-on":""}" data-timing="sync" aria-pressed="${genTiming==="sync"}"><span class="scg-entry-box">${genTiming==="sync"?"✓":""}</span><span class="scg-entry-label">随正文同步直出（0等待 · 走主API）</span></button>
     </div></div>
     <div class="scg-note">• <b>手动按需生成</b>：默认省额度模式，仅在你点击生成/重Roll时才调用 API。<br>• <b>正文后自动生成</b>：正文落笔后自动发起独立请求生成选项，支持走便宜快速的<b>副 API</b>。<br>• <b>随正文同步直出（0等待）</b>：在主模型生成正文时同请求顺带输出选项，正文结束瞬间自动剥离进选项盒并清理聊天记录，<b>不污染正文存档</b>（重Roll单刷时仍可走副 API）。</div>
+    <div class="scg-field"><span>选项盒底部挂载层级（特殊美化主题 / TT 跑位兜底）</span><div class="scg-duo-checks" id="scg-boxmount-checks">
+      <button type="button" class="scg-entry-check${getBoxMountMode()==="auto"?" is-on":""}" data-boxmount="auto" aria-pressed="${getBoxMountMode()==="auto"}"><span class="scg-entry-box">${getBoxMountMode()==="auto"?"✓":""}</span><span class="scg-entry-label">消息内容区底部（默认）</span></button>
+      <button type="button" class="scg-entry-check${getBoxMountMode()==="outer"?" is-on":""}" data-boxmount="outer" aria-pressed="${getBoxMountMode()==="outer"}"><span class="scg-entry-box">${getBoxMountMode()==="outer"?"✓":""}</span><span class="scg-entry-label">强制消息最外层底部</span></button>
+    </div></div>
   </div>
   <div class="scg-section-title">读取与历史记录</div>
   <label class="scg-field"><span>默认读取剧情楼层数</span><select id="scg-read-floors">${[1,2,3,4,5,6,7,8,9,10,15,20,30,40,50,60,80,100].map(n=>`<option value="${n}" ${getReadFloors()===n?"selected":""}>${n} 层</option>`).join("")}</select></label>
@@ -1782,27 +2080,120 @@ function bindPage(){
     const ta=document.querySelector("#scg-template");
     const topicInput=document.querySelector("#scg-tpl-topic");
     const srcText=document.querySelector("#scg-tpl-source-text");
-    // 直接在编辑框内展示当前生效的完整提示词（无论是内置默认模板还是用户自定义模板），方便用户直接查阅或在其基础上微调！
-    ta.value=getTemplate();
+    const schemeSelect=document.querySelector("#scg-scheme-select");
+    const schemeNewBtn=document.querySelector("#scg-scheme-new");
+    const schemeDelBtn=document.querySelector("#scg-scheme-del");
+    const schemeCancelBtn=document.querySelector("#scg-scheme-cancel-draft");
+    const schemeNameInput=document.querySelector("#scg-scheme-name");
 
-    document.querySelectorAll("#scg-builtin-tpl-checks [data-builtin-tpl]").forEach(btn=>{
-      btn.onclick=()=>{
-        const targetKey=btn.dataset.builtinTpl;
-        const targetObj=BUILTIN_PRESET_MAP[targetKey];
-        if(!targetObj)return;
-        const curText=(ta.value||"").trim();
-        const isCurrentBuiltin=Boolean(findMatchingBuiltinKey(curText));
-        if(curText&&!isCurrentBuiltin){
-          const ok=window.confirm(`当前编辑框内有自定义提示词内容，切换为内置「${targetObj.label}」模板将覆盖编辑框并切换生效模板，确定继续吗？`);
-          if(!ok)return;
+    // 若从其他页重新进入提示词模板页，退出未完成的空草稿态并展示当前实际生效的模板内容
+    tplDraftNewMode=false;
+    tplDraftName="";
+    ta.value=getTemplate();
+    refreshCustomSchemeDom();
+
+    const syncAllTplPageUi=(preserveTypedName=false)=>{
+      if(srcText)srcText.textContent=formatTemplateSourceLabel();
+      refreshBuiltinTplPillsDom();
+      refreshCustomSchemeDom(preserveTypedName);
+      refreshScrollContainer();
+      requestAnimationFrame(refreshScrollContainer);
+    };
+
+    ta.addEventListener("input",()=>{
+      if(!tplDraftNewMode&&!getActiveCustomScheme()){
+        refreshCustomSchemeDom(true);
+        refreshScrollContainer();
+      }
+    });
+
+    if(schemeNameInput){
+      schemeNameInput.addEventListener("input",()=>{
+        if(tplDraftNewMode)tplDraftName=schemeNameInput.value;
+      });
+      schemeNameInput.addEventListener("keydown",e=>{
+        if(e.key==="Enter"){
+          e.preventDefault();
+          document.querySelector("#scg-save-template")?.click();
         }
-        const applied=selectBuiltinPreset(targetKey);
+      });
+    }
+
+    schemeSelect?.addEventListener("change",()=>{
+      const val=schemeSelect.value;
+      if(val==="__draft__")return;
+      if(hasUnsavedEditsInTextarea(ta)){
+        const ok=window.confirm("当前编辑框内有尚未保存的修改内容，切换方案将放弃未保存改动（已保存的方案不受影响），确定继续吗？");
+        if(!ok){
+          refreshCustomSchemeDom(true);
+          return;
+        }
+      }
+      if(val.startsWith("builtin:")){
+        const bKey=val.slice("builtin:".length);
+        const applied=selectBuiltinPreset(bKey);
         ta.value=applied.template;
-        if(srcText)srcText.textContent=formatTemplateSourceLabel();
-        refreshBuiltinTplPillsDom();
+        syncAllTplPageUi();
         renderPresetScanResult();
         showToast(`已切换为内置模板：${applied.label}`,2400);
-      };
+        return;
+      }
+      if(val.startsWith("custom:")){
+        const cId=val.slice("custom:".length);
+        const target=activateCustomScheme(cId);
+        if(target){
+          ta.value=target.content;
+          syncAllTplPageUi();
+          renderPresetScanResult();
+          showToast(`已启用自定义方案：「${target.name}」`,2400);
+        }
+      }
+    });
+
+    schemeNewBtn?.addEventListener("click",()=>{
+      const schemes=getCustomSchemes();
+      if(schemes.length>=MAX_CUSTOM_SCHEMES){
+        showToast(`最多支持保存 ${MAX_CUSTOM_SCHEMES} 套自定义方案，请先删除旧方案后再新建`,3400);
+        return;
+      }
+      const keepUnsaved=hasUnsavedEditsInTextarea(ta);
+      tplDraftNewMode=true;
+      tplDraftName=generateNextSchemeName();
+      if(!keepUnsaved){
+        ta.value="";
+      }
+      syncAllTplPageUi();
+      if(schemeNameInput){
+        schemeNameInput.focus();
+        try{schemeNameInput.select()}catch(e){}
+      }
+      showToast(keepUnsaved
+        ?"已进入新建方案模式（已保留刚才编辑的内容，起名后点「保存新方案」即可另存）"
+        :"请输入新方案名称并编写/粘贴提示词（或使用下方读取预设、智能生成自动填入）",3000);
+    });
+
+    schemeCancelBtn?.addEventListener("click",()=>{
+      if(hasUnsavedEditsInTextarea(ta)){
+        const ok=window.confirm("确定取消新建方案并放弃当前未保存的草稿内容吗？");
+        if(!ok)return;
+      }
+      tplDraftNewMode=false;
+      tplDraftName="";
+      ta.value=getTemplate();
+      syncAllTplPageUi();
+      showToast("已取消新建方案",2000);
+    });
+
+    schemeDelBtn?.addEventListener("click",()=>{
+      const active=getActiveCustomScheme();
+      if(!active)return;
+      const ok=window.confirm(`确定要删除自定义方案「${active.name}」吗？删除后不可恢复。`);
+      if(!ok)return;
+      deleteCustomScheme(active.id);
+      ta.value=getTemplate();
+      syncAllTplPageUi();
+      renderPresetScanResult();
+      showToast(`已删除方案「${active.name}」，当前已切回内置默认模板`,2800);
     });
 
     if(topicInput){
@@ -1818,37 +2209,82 @@ function bindPage(){
     document.querySelector("#scg-save-template").onclick=()=>{
       const v=ta.value.trim();
       if(!v){
-        showToast("提示词内容为空，如需重置回内置默认模板请点击「恢复默认」",3200);
+        showToast("提示词内容为空，请先填写内容；如需切回内置默认模板请点击「恢复默认」",3200);
         ta.focus();
         return;
       }
-      const matchedBuiltin=findMatchingBuiltinKey(v);
-      if(matchedBuiltin){
-        const applied=selectBuiltinPreset(matchedBuiltin);
-        ta.value=applied.template;
-        if(srcText)srcText.textContent=formatTemplateSourceLabel();
-        refreshBuiltinTplPillsDom();
-        renderPresetScanResult();
-        showToast(`已保存并启用内置模板：${applied.label}`,2400);
+      const typedName=(schemeNameInput?.value||"").trim();
+      const activeScheme=getActiveCustomScheme();
+
+      // 情况 1：处于「＋ 新建」草稿态 -> 始终新建一套自定义方案
+      if(tplDraftNewMode){
+        const res=upsertOrCreateCustomScheme({
+          name:typedName||tplDraftName||generateNextSchemeName(),
+          content:ta.value,
+          source:"manual"
+        });
+        if(!res.ok&&res.reason==="limit"){
+          showToast(`自定义方案已满 ${MAX_CUSTOM_SCHEMES} 套，请先删除旧方案`,3400);
+          return;
+        }
+        syncAllTplPageUi();
+        showToast(`已新建并启用方案：「${res.scheme.name}」`,2600);
         return;
       }
-      const prevMeta=getTemplateMeta();
-      const keepMeta=(prevMeta.source==="preset"||prevMeta.source==="ai")&&String(storageGet(STORAGE.template)||"").replace(/\r/g,"")===ta.value.replace(/\r/g,"");
-      setTemplate(ta.value,keepMeta?prevMeta:{source:"manual",label:""});
-      if(srcText)srcText.textContent=formatTemplateSourceLabel();
-      refreshBuiltinTplPillsDom();
-      showToast("自定义提示词模板已保存并生效");
+
+      // 情况 2：当前已选中某套自定义方案 -> 原地更新该方案的名称与内容
+      if(activeScheme){
+        const res=upsertOrCreateCustomScheme({
+          targetId:activeScheme.id,
+          name:typedName||activeScheme.name,
+          content:ta.value,
+          source:activeScheme.source||"manual"
+        });
+        syncAllTplPageUi();
+        showToast(`已保存方案：「${res.scheme.name}」`,2400);
+        return;
+      }
+
+      // 情况 3：当前处于内置默认模板下
+      const matchedBuiltin=findMatchingBuiltinKey(v);
+      const nameRowVisible=schemeNameInput&&!document.querySelector("#scg-scheme-name-row")?.hidden;
+      if(matchedBuiltin&&(!nameRowVisible||!typedName)){
+        const applied=selectBuiltinPreset(matchedBuiltin);
+        ta.value=applied.template;
+        syncAllTplPageUi();
+        renderPresetScanResult();
+        showToast(`已启用内置模板：${applied.label}`,2400);
+        return;
+      }
+
+      // 用户在内置模板基础上修改了内容 -> 自动存为一套新的自定义方案，不覆盖任何已有方案！
+      const res=upsertOrCreateCustomScheme({
+        name:typedName||generateNextSchemeName(),
+        content:ta.value,
+        source:"manual"
+      });
+      if(!res.ok&&res.reason==="limit"){
+        showToast(`自定义方案已满 ${MAX_CUSTOM_SCHEMES} 套，请先在上方选择一套旧方案覆盖或删除旧方案`,3600);
+        return;
+      }
+      syncAllTplPageUi();
+      showToast(`已存为新方案并启用：「${res.scheme.name}」`,2600);
     };
+
     document.querySelector("#scg-default-template").onclick=()=>{
+      if(hasUnsavedEditsInTextarea(ta)){
+        const ok=window.confirm("当前编辑框内有尚未保存的修改内容，恢复默认将放弃未保存改动（已保存的方案仍会保留），确定继续吗？");
+        if(!ok)return;
+      }
       clearCustomTemplate();
       const activeBuilt=getActiveBuiltinObj();
       ta.value=activeBuilt.template;
       resetPresetScanHighlightOnBuiltin();
-      if(srcText)srcText.textContent=formatTemplateSourceLabel();
-      refreshBuiltinTplPillsDom();
+      syncAllTplPageUi();
       renderPresetScanResult();
-      showToast(`已恢复内置默认模板（${activeBuilt.label}）`,2500);
+      showToast(`已切回内置默认模板（${activeBuilt.label}）`,2500);
     };
+
     document.querySelector("#scg-clear-template-input").onclick=()=>{
       ta.value="";
       ta.focus();
@@ -1914,6 +2350,19 @@ function bindPage(){
           sync:"已开启：随正文同请求同步直出（0等待 · 自动剥离入盒）"
         };
         showToast(tipMap[next]||"设置已更新",2800);
+      };
+    });
+    document.querySelectorAll("#scg-boxmount-checks [data-boxmount]").forEach(btn=>{
+      btn.onclick=()=>{
+        const next=setBoxMountMode(btn.dataset.boxmount);
+        document.querySelectorAll("#scg-boxmount-checks [data-boxmount]").forEach(b=>{
+          const on=b.dataset.boxmount===next;
+          b.classList.toggle("is-on",on);
+          b.setAttribute("aria-pressed",String(on));
+          const box=b.querySelector(".scg-entry-box");
+          if(box)box.textContent=on?"✓":"";
+        });
+        showToast(next==="outer"?"已切换为：强制挂载到整层消息最外层底部":"已切换为：消息内容区底部（默认）",2500);
       };
     });
     const rf=document.querySelector("#scg-read-floors");
@@ -2759,7 +3208,13 @@ function initSendCleanup(){
       });
     }
     for(const endEv of [types.CHARACTER_MESSAGE_RENDERED,types.GENERATION_ENDED].filter(Boolean)){
-      source.on(endEv,()=>handleProseGenerationFinished(true));
+      source.on(endEv,()=>{
+        handleProseGenerationFinished(true);
+        if(hasBoxEntry()){
+          setTimeout(ensureInlineOptionBox,150);
+          setTimeout(ensureInlineOptionBox,650);
+        }
+      });
     }
     if(types.MESSAGE_DELETED){
       source.on(types.MESSAGE_DELETED,()=>{
@@ -2776,6 +3231,10 @@ function initSendCleanup(){
         syncStateToCurrentProseBranch();
         syncEntries();
         renderInlineBoxContent();
+        if(hasBoxEntry()){
+          setTimeout(ensureInlineOptionBox,150);
+          setTimeout(ensureInlineOptionBox,550);
+        }
       });
     }
     if(types.OAI_PRESET_CHANGED_AFTER){
@@ -3039,19 +3498,76 @@ function renderInlineBoxContent(){
   }
 }
 
+function isMesBlockBottomFooterControl(el){
+  if(!el||el.nodeType!==1||el.id==="scg-inline-box")return false;
+  const cls=el.classList;
+  if(!cls)return false;
+  // 注意：不再将 .mes_timer / .tokenCounterDisplay 视为底部锚点，因为许多 TT 美化主题会将 .mes_timer 排在消息顶部名字下方！
+  return cls.contains("swipes-counter")
+    ||cls.contains("swipe_left")
+    ||cls.contains("swipe_right");
+}
+
+function hasPostMesBlockContentInMes(latestMes,mesBlock){
+  if(!latestMes||!mesBlock||mesBlock.parentElement!==latestMes)return false;
+  for(let sib=mesBlock.nextElementSibling;sib;sib=sib.nextElementSibling){
+    if(sib.id==="scg-inline-box")continue;
+    if(isMesBlockBottomFooterControl(sib))continue;
+    const cls=sib.classList;
+    if(cls&&(cls.contains("mes_text")||cls.contains("mes_reasoning")||cls.contains("TH-render")))return true;
+    if(sib.tagName==="IFRAME"||sib.tagName==="DETAILS")return true;
+    if(sib.querySelector?.(".mes_text, .TH-render, iframe"))return true;
+  }
+  return false;
+}
+
+function findMesBlockBottomInsertBeforeNode(targetParent,box){
+  let insertBeforeNode=null;
+  for(let cur=targetParent.lastElementChild;cur;cur=cur.previousElementSibling){
+    if(cur===box)continue;
+    if(isMesBlockBottomFooterControl(cur)){
+      insertBeforeNode=cur;
+    }else{
+      break;
+    }
+  }
+  return insertBeforeNode;
+}
+
+function syncInlineBoxLayoutOrder(box,targetParent,latestMes){
+  if(!box||!targetParent)return;
+  try{
+    document.querySelectorAll(".scg-mes-wrap-host").forEach(el=>{
+      if(el!==targetParent)el.classList.remove("scg-mes-wrap-host");
+    });
+    const pStyle=getComputedStyle(targetParent);
+    const disp=pStyle.display||"";
+    const flexDir=pStyle.flexDirection||"";
+    if(targetParent===latestMes&&disp.includes("flex")&&!flexDir.includes("column")){
+      targetParent.classList.add("scg-mes-wrap-host");
+    }
+    if((disp.includes("flex")||disp.includes("grid"))&&flexDir.includes("reverse")){
+      box.style.setProperty("order","-99999","important");
+    }else{
+      // 默认使用高优先级正数 order: 99999 !important，彻底压过各类 TT/酒馆美化主题给 .mes_reasoning(思维链) 和 .mes_text(正文) 设置的 CSS order！
+      box.style.setProperty("order","99999","important");
+    }
+  }catch(e){}
+}
+
 function ensureInlineOptionBox(){
   if(!hasBoxEntry()){
     removeInlineOptionBox();
     return;
   }
   const latestMes=findLatestAiMessageElement();
-  const chatRoot=document.querySelector("#chat");
+  const chatRoot=document.getElementById("chat");
   const modes=getEntryModes();
   const boxOnlyMode=modes.length===1&&modes[0]==="box";
 
   if(!latestMes){
     if(boxOnlyMode&&chatRoot){
-      let box=document.querySelector("#scg-inline-box");
+      let box=document.getElementById("scg-inline-box");
       if(!box){
         box=createInlineBoxSkeleton();
         chatRoot.appendChild(box);
@@ -3067,17 +3583,39 @@ function ensureInlineOptionBox(){
   }
 
   const mesIdAttr=latestMes.getAttribute("mesid")||latestMes.dataset?.mesid||"latest";
+  let mesBlock=null;
+  for(let c=latestMes.firstElementChild;c;c=c.nextElementSibling){
+    if(c.classList?.contains("mes_block")){mesBlock=c;break}
+  }
+  if(!mesBlock)mesBlock=latestMes.querySelector(".mes_block");
+  let mesText=null;
+  if(mesBlock){
+    for(let c=mesBlock.lastElementChild;c;c=c.previousElementSibling){
+      if(c.classList?.contains("mes_text")){mesText=c;break}
+    }
+  }
+  if(!mesText)mesText=latestMes.querySelector(".mes_text");
+
+  const mountMode=getBoxMountMode();
+  const useOuterMes=mountMode==="outer"||hasPostMesBlockContentInMes(latestMes,mesBlock);
+  const targetParent=useOuterMes?latestMes:(mesBlock||mesText?.parentElement||latestMes);
+
   let box=document.getElementById("scg-inline-box");
-  const mesText=latestMes.querySelector(".mes_text");
-  if(box&&box.isConnected&&mesText&&box.previousElementSibling===mesText&&inlineMountedKey.endsWith(`::${mesIdAttr}`)){
+  const expectedBefore=findMesBlockBottomInsertBeforeNode(targetParent,box);
+  const alreadyAtBottom=Boolean(
+    box
+    &&box.isConnected
+    &&box.parentElement===targetParent
+    &&(expectedBefore?box.nextElementSibling===expectedBefore:targetParent.lastElementChild===box)
+  );
+  if(alreadyAtBottom&&inlineMountedKey.endsWith(`::${mesIdAttr}::${mountMode}`)){
     return;
   }
+
   const ctx=getContextSafe();
   const chatId=String(ctx?.chatId||"default");
-  const nextMountKey=`${chatId}::${mesIdAttr}`;
+  const nextMountKey=`${chatId}::${mesIdAttr}::${mountMode}`;
 
-  const mesBlock=latestMes.querySelector(".mes_block")||latestMes;
-  const targetParent=mesText?.parentElement||mesBlock;
   let createdOrMoved=false;
   if(!box){
     box=createInlineBoxSkeleton();
@@ -3094,15 +3632,16 @@ function ensureInlineOptionBox(){
     createdOrMoved=true;
   }
 
-  if(mesText&&mesText.parentElement===targetParent){
-    if(box.previousElementSibling!==mesText){
-      mesText.insertAdjacentElement("afterend",box);
-      createdOrMoved=true;
+  if(!alreadyAtBottom){
+    if(expectedBefore){
+      targetParent.insertBefore(box,expectedBefore);
+    }else{
+      targetParent.appendChild(box);
     }
-  }else if(box.parentElement!==targetParent){
-    targetParent.appendChild(box);
     createdOrMoved=true;
   }
+
+  syncInlineBoxLayoutOrder(box,targetParent,latestMes);
 
   if(createdOrMoved){
     renderInlineBoxContent();
@@ -3110,6 +3649,7 @@ function ensureInlineOptionBox(){
 }
 
 function removeInlineOptionBox(){
+  document.querySelectorAll(".scg-mes-wrap-host").forEach(el=>el.classList.remove("scg-mes-wrap-host"));
   document.querySelectorAll("#scg-inline-box").forEach(el=>el.remove());
 }
 
@@ -3165,7 +3705,8 @@ function injectEntryCompatStyle(){
     #scg-history-list button.scg-option.scg-selected-option::after{content:'✓'!important;display:grid!important;place-items:center!important;color:#fff!important;border:0!important;background:var(--scg-accent)!important;font-size:9px!important}
     /* 楼层末尾内嵌折叠选项盒 */
     .mes.editing #scg-inline-box{display:none!important}
-    #scg-inline-box{display:block!important;width:100%!important;margin:12px 0 4px!important;padding:0!important;box-sizing:border-box!important;border-radius:7px!important;border:1px solid var(--scg-border)!important;background:var(--scg-bg)!important;color:var(--scg-text)!important;font-family:ui-sans-serif,"Noto Sans SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",sans-serif!important;font-size:12px!important;font-style:normal!important;line-height:1.45!important;text-align:left!important;overflow:hidden!important;transition:border-color .22s ease,box-shadow .22s ease!important}
+    .scg-mes-wrap-host{flex-wrap:wrap!important}
+    #scg-inline-box{display:block!important;position:relative!important;clear:both!important;order:99999!important;flex:0 0 100%!important;grid-column:1 / -1!important;align-self:stretch!important;width:100%!important;margin:12px 0 4px!important;padding:0!important;box-sizing:border-box!important;border-radius:7px!important;border:1px solid var(--scg-border)!important;background:var(--scg-bg)!important;color:var(--scg-text)!important;font-family:ui-sans-serif,"Noto Sans SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",sans-serif!important;font-size:12px!important;font-style:normal!important;line-height:1.45!important;text-align:left!important;overflow:hidden!important;transition:border-color .22s ease,box-shadow .22s ease!important}
     #scg-inline-box *{box-sizing:border-box!important}
     #scg-inline-box[data-theme="day"]{--scg-bg:#f6f5f0;--scg-card:#fbfaf6;--scg-card-2:#efeee7;--scg-text:#34362f;--scg-muted:#858679;--scg-border:#dfded5;--scg-soft:#e9e9df;--scg-hover:#f0efe8;--scg-accent:#777b67;--scg-accent-2:#929582}
     #scg-inline-box[data-theme="night"]{--scg-bg:#292b28;--scg-card:#323530;--scg-card-2:#393c36;--scg-text:#e7e6de;--scg-muted:#a5a69b;--scg-border:#4a4d44;--scg-soft:#41453b;--scg-hover:#393d36;--scg-accent:#a0a48a;--scg-accent-2:#b2b59f}
@@ -3226,6 +3767,21 @@ function injectEntryCompatStyle(){
     #scg-overlay #scg-panel .scg-tpl-tools-bottom{margin:0 0 9px!important;gap:8px!important}
     #scg-overlay #scg-panel .scg-sub-label{display:block!important;margin:0 0 5px!important;font-size:10px!important;font-weight:600!important;color:var(--scg-muted)!important;line-height:1.35!important}
     @media(max-width:380px){#scg-overlay #scg-panel .scg-builtin-tpl-checks{grid-template-columns:1fr!important}#scg-overlay #scg-panel button.scg-builtin-pill{justify-content:flex-start!important;padding:6px 10px!important}}
+    /* v1.5.57 — 多套自定义提示词方案栏样式 */
+    #scg-overlay #scg-panel .scg-custom-scheme-field{margin:0 0 8px!important;padding:8px 9px!important}
+    #scg-overlay #scg-panel .scg-custom-scheme-field>span b{color:var(--scg-text)!important;font-weight:700!important}
+    #scg-overlay #scg-panel .scg-scheme-bar{display:flex!important;align-items:stretch!important;gap:5px!important;margin-top:4px!important}
+    #scg-overlay #scg-panel .scg-scheme-bar select#scg-scheme-select{flex:1 1 auto!important;min-width:0!important;width:auto!important;min-height:31px!important;height:31px!important;padding:4px 8px!important;font-size:11px!important}
+    #scg-overlay #scg-panel .scg-scheme-bar button{flex:0 0 auto!important;width:auto!important;min-height:31px!important;height:31px!important;margin:0!important;padding:0 9px!important;border-radius:4px!important;font-size:10.5px!important;font-weight:600!important;white-space:nowrap!important}
+    #scg-overlay #scg-panel button#scg-scheme-new{background:var(--scg-soft)!important;border:1px solid color-mix(in srgb,var(--scg-accent) 45%,var(--scg-border))!important;color:var(--scg-text)!important}
+    #scg-overlay #scg-panel button#scg-scheme-new:hover:not(:disabled){border-color:var(--scg-accent)!important;background:var(--scg-hover)!important}
+    #scg-overlay #scg-panel button#scg-scheme-del{background:var(--scg-card)!important;border:1px solid var(--scg-border)!important;color:#b4534b!important}
+    #scg-overlay #scg-panel button#scg-scheme-del:hover{border-color:#b4534b!important;background:rgba(180,83,75,.08)!important}
+    #scg-overlay #scg-panel .scg-scheme-bar button[hidden],#scg-overlay #scg-panel .scg-scheme-name-row[hidden]{display:none!important}
+    #scg-overlay #scg-panel .scg-scheme-name-row{display:flex!important;align-items:center!important;gap:6px!important;margin-top:6px!important}
+    #scg-overlay #scg-panel .scg-scheme-name-lbl{flex:0 0 auto!important;font-size:10.5px!important;font-weight:600!important;color:var(--scg-muted)!important;white-space:nowrap!important}
+    #scg-overlay #scg-panel .scg-scheme-name-row input#scg-scheme-name{flex:1 1 auto!important;min-width:0!important;width:auto!important;min-height:30px!important;height:30px!important;padding:4px 8px!important;font-size:11px!important}
+    #scg-overlay #scg-panel .scg-scheme-hint{margin:5px 1px 0!important;font-size:10px!important;line-height:1.35!important;color:var(--scg-muted)!important}
   `;
   (document.head||document.documentElement).appendChild(st);
 }
