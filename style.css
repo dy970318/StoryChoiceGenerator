@@ -895,12 +895,13 @@
 .scg-mes-wrap-host{
   flex-wrap:wrap!important;
 }
+.scg-mes-wrap-host>#scg-inline-box{
+  flex:0 0 100%!important;
+}
 #scg-inline-box{
   display:block!important;
   position:relative!important;
   clear:both!important;
-  order:99999!important;
-  flex:0 0 100%!important;
   grid-column:1 / -1!important;
   align-self:stretch!important;
   width:100%!important;

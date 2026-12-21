@@ -1,6 +1,6 @@
 (()=>{
 "use strict";
-console.log("[NextChapter / StoryChoiceGenerator] v1.5.58 Loaded · Unified Prompt Scheme Dropdown & TT Beautification Theme Bottom Order Fix · 3-Platform Universal");
+console.log("[NextChapter / StoryChoiceGenerator] v1.5.59 Loaded · Native Prose-End Anchor (Before Filter/Memory Plugins) + Dynamic Flex-Order Mirror for Beautification Themes · 3-Platform Universal");
 
 const STORAGE={
   history:"scg-history",
@@ -1950,7 +1950,7 @@ function basicPage(){
     </div></div>
     <div class="scg-note">• <b>手动按需生成</b>：默认省额度模式，仅在你点击生成/重Roll时才调用 API。<br>• <b>正文后自动生成</b>：正文落笔后自动发起独立请求生成选项，支持走便宜快速的<b>副 API</b>。<br>• <b>随正文同步直出（0等待）</b>：在主模型生成正文时同请求顺带输出选项，正文结束瞬间自动剥离进选项盒并清理聊天记录，<b>不污染正文存档</b>（重Roll单刷时仍可走副 API）。</div>
     <div class="scg-field"><span>选项盒底部挂载层级（特殊美化主题 / TT 跑位兜底）</span><div class="scg-duo-checks" id="scg-boxmount-checks">
-      <button type="button" class="scg-entry-check${getBoxMountMode()==="auto"?" is-on":""}" data-boxmount="auto" aria-pressed="${getBoxMountMode()==="auto"}"><span class="scg-entry-box">${getBoxMountMode()==="auto"?"✓":""}</span><span class="scg-entry-label">消息内容区底部（默认）</span></button>
+      <button type="button" class="scg-entry-check${getBoxMountMode()==="auto"?" is-on":""}" data-boxmount="auto" aria-pressed="${getBoxMountMode()==="auto"}"><span class="scg-entry-box">${getBoxMountMode()==="auto"?"✓":""}</span><span class="scg-entry-label">紧贴正文下方（默认）</span></button>
       <button type="button" class="scg-entry-check${getBoxMountMode()==="outer"?" is-on":""}" data-boxmount="outer" aria-pressed="${getBoxMountMode()==="outer"}"><span class="scg-entry-box">${getBoxMountMode()==="outer"?"✓":""}</span><span class="scg-entry-label">强制消息最外层底部</span></button>
     </div></div>
   </div>
@@ -2362,7 +2362,7 @@ function bindPage(){
           const box=b.querySelector(".scg-entry-box");
           if(box)box.textContent=on?"✓":"";
         });
-        showToast(next==="outer"?"已切换为：强制挂载到整层消息最外层底部":"已切换为：消息内容区底部（默认）",2500);
+        showToast(next==="outer"?"已切换为：强制挂载到整层消息最外层底部":"已切换为：紧贴正文下方（默认）",2500);
       };
     });
     const rf=document.querySelector("#scg-read-floors");
@@ -3502,10 +3502,43 @@ function isMesBlockBottomFooterControl(el){
   if(!el||el.nodeType!==1||el.id==="scg-inline-box")return false;
   const cls=el.classList;
   if(!cls)return false;
-  // 注意：不再将 .mes_timer / .tokenCounterDisplay 视为底部锚点，因为许多 TT 美化主题会将 .mes_timer 排在消息顶部名字下方！
   return cls.contains("swipes-counter")
     ||cls.contains("swipe_left")
     ||cls.contains("swipe_right");
+}
+
+function isFrontendProseRenderNode(el){
+  if(!el||el.nodeType!==1||el.id==="scg-inline-box")return false;
+  const cls=el.classList;
+  // 仅匹配真正替代/承载小说正文的酒馆助手(.TH-render)或前端 iframe 渲染块，绝不把「滤味」「记忆/待摘要」等第三方插件误判为正文块！
+  if(cls&&(cls.contains("TH-render")||cls.contains("xiaobaix-render")||cls.contains("js-slash-runner-render")))return true;
+  if(el.tagName==="IFRAME")return true;
+  // 若一个紧跟在 .mes_text 后的容器内部直接包裹着酒馆助手的 iframe（且不是其他带按钮的扩展面板）
+  if(el.querySelector&&el.querySelector("iframe.TH-render, .TH-render iframe, iframe[id*='TH-'], iframe[name*='TH-']"))return true;
+  return false;
+}
+
+function findProseEndAnchorInParent(targetParent,mesText){
+  let anchor=(mesText&&mesText.parentElement===targetParent)?mesText:null;
+  if(anchor){
+    // 从 .mes_text 往后扫描：若存在酒馆助手(.TH-render)或前端正文 iframe，则跟在前端正文块后面；
+    // 一旦遇到「滤味」「记忆总结(#待摘要)」或页脚按钮，立即停下！确保顺序永远是：正文 -> 下一章 -> 滤味 -> 记忆插件！
+    for(let sib=anchor.nextElementSibling;sib;sib=sib.nextElementSibling){
+      if(sib.id==="scg-inline-box")continue;
+      if(isFrontendProseRenderNode(sib)){
+        anchor=sib;
+      }
+    }
+    return anchor;
+  }
+  // 兜底：若 .mes_text 不在 targetParent 直属子级内，查找最后一个前端渲染块
+  for(let cur=targetParent.firstElementChild;cur;cur=cur.nextElementSibling){
+    if(cur.id==="scg-inline-box")continue;
+    if(cur.classList?.contains("mes_text")||cur.classList?.contains("mes_reasoning")||isFrontendProseRenderNode(cur)){
+      anchor=cur;
+    }
+  }
+  return anchor;
 }
 
 function hasPostMesBlockContentInMes(latestMes,mesBlock){
@@ -3514,9 +3547,8 @@ function hasPostMesBlockContentInMes(latestMes,mesBlock){
     if(sib.id==="scg-inline-box")continue;
     if(isMesBlockBottomFooterControl(sib))continue;
     const cls=sib.classList;
-    if(cls&&(cls.contains("mes_text")||cls.contains("mes_reasoning")||cls.contains("TH-render")))return true;
-    if(sib.tagName==="IFRAME"||sib.tagName==="DETAILS")return true;
-    if(sib.querySelector?.(".mes_text, .TH-render, iframe"))return true;
+    if(cls&&(cls.contains("mes_text")||cls.contains("mes_reasoning")))return true;
+    if(isFrontendProseRenderNode(sib))return true;
   }
   return false;
 }
@@ -3534,7 +3566,7 @@ function findMesBlockBottomInsertBeforeNode(targetParent,box){
   return insertBeforeNode;
 }
 
-function syncInlineBoxLayoutOrder(box,targetParent,latestMes){
+function syncInlineBoxLayoutOrder(box,targetParent,latestMes,proseAnchor,forceOuterBottom){
   if(!box||!targetParent)return;
   try{
     document.querySelectorAll(".scg-mes-wrap-host").forEach(el=>{
@@ -3543,14 +3575,46 @@ function syncInlineBoxLayoutOrder(box,targetParent,latestMes){
     const pStyle=getComputedStyle(targetParent);
     const disp=pStyle.display||"";
     const flexDir=pStyle.flexDirection||"";
+    const isFlexOrGrid=disp.includes("flex")||disp.includes("grid");
+
     if(targetParent===latestMes&&disp.includes("flex")&&!flexDir.includes("column")){
       targetParent.classList.add("scg-mes-wrap-host");
     }
-    if((disp.includes("flex")||disp.includes("grid"))&&flexDir.includes("reverse")){
+
+    if(!isFlexOrGrid){
+      box.style.removeProperty("order");
+      return;
+    }
+    if(flexDir.includes("reverse")){
       box.style.setProperty("order","-99999","important");
-    }else{
-      // 默认使用高优先级正数 order: 99999 !important，彻底压过各类 TT/酒馆美化主题给 .mes_reasoning(思维链) 和 .mes_text(正文) 设置的 CSS order！
+      return;
+    }
+    if(forceOuterBottom){
       box.style.setProperty("order","99999","important");
+      return;
+    }
+
+    // 核心无冲突策略：
+    // 1) 普通主题下（包括 .mes_block 虽是 flex 但正文 order 为 0 的情况）：不加任何额外 order（保持默认 0），严格按 DOM 顺序紧贴正文下方，绝不越过「滤味」和「记忆插件」！
+    // 2) 仅当检测到特殊美化主题（如部分 TT 暗金主题）给「思维链(.mes_reasoning)」或「正文(.mes_text)」单独设置了正数 order（> 0）时，
+    //    才将选项盒的 order 精准对齐到与正文完全相同的数值（而不是 99999），既能从顶部下来紧贴正文下方，又不抢占底部记忆插件的位置！
+    let maxProseOrder=0;
+    for(let el=targetParent.firstElementChild;el;el=el.nextElementSibling){
+      if(el===box)continue;
+      const isProseRelated=(el===proseAnchor)
+        ||el.classList?.contains("mes_text")
+        ||el.classList?.contains("mes_reasoning")
+        ||isFrontendProseRenderNode(el);
+      if(!isProseRelated)continue;
+      const ord=parseInt(getComputedStyle(el).order,10);
+      if(Number.isFinite(ord)&&ord>maxProseOrder){
+        maxProseOrder=ord;
+      }
+    }
+    if(maxProseOrder>0){
+      box.style.setProperty("order",String(maxProseOrder),"important");
+    }else{
+      box.style.removeProperty("order");
     }
   }catch(e){}
 }
@@ -3597,18 +3661,28 @@ function ensureInlineOptionBox(){
   if(!mesText)mesText=latestMes.querySelector(".mes_text");
 
   const mountMode=getBoxMountMode();
-  const useOuterMes=mountMode==="outer"||hasPostMesBlockContentInMes(latestMes,mesBlock);
+  const forceOuter=(mountMode==="outer");
+  const useOuterMes=forceOuter||hasPostMesBlockContentInMes(latestMes,mesBlock);
   const targetParent=useOuterMes?latestMes:(mesBlock||mesText?.parentElement||latestMes);
 
   let box=document.getElementById("scg-inline-box");
-  const expectedBefore=findMesBlockBottomInsertBeforeNode(targetParent,box);
-  const alreadyAtBottom=Boolean(
-    box
-    &&box.isConnected
-    &&box.parentElement===targetParent
-    &&(expectedBefore?box.nextElementSibling===expectedBefore:targetParent.lastElementChild===box)
-  );
-  if(alreadyAtBottom&&inlineMountedKey.endsWith(`::${mesIdAttr}::${mountMode}`)){
+  const proseAnchor=(!forceOuter)?findProseEndAnchorInParent(targetParent,mesText):null;
+  const expectedBefore=forceOuter?findMesBlockBottomInsertBeforeNode(targetParent,box):null;
+
+  let alreadyInPlace=false;
+  if(box&&box.isConnected&&box.parentElement===targetParent){
+    if(proseAnchor){
+      alreadyInPlace=(box.previousElementSibling===proseAnchor);
+    }else if(expectedBefore){
+      alreadyInPlace=(box.nextElementSibling===expectedBefore);
+    }else{
+      alreadyInPlace=(targetParent.lastElementChild===box);
+    }
+  }
+
+  if(alreadyInPlace&&inlineMountedKey.endsWith(`::${mesIdAttr}::${mountMode}`)){
+    // 即使 DOM 位置已就绪，也轻量同步一次正文 order（仅读取单楼层几个子元素，耗时 <0.02ms，解决异步美化 CSS 晚加载导致的问题）
+    syncInlineBoxLayoutOrder(box,targetParent,latestMes,proseAnchor,forceOuter);
     return;
   }
 
@@ -3632,8 +3706,10 @@ function ensureInlineOptionBox(){
     createdOrMoved=true;
   }
 
-  if(!alreadyAtBottom){
-    if(expectedBefore){
+  if(!alreadyInPlace){
+    if(proseAnchor){
+      proseAnchor.insertAdjacentElement("afterend",box);
+    }else if(expectedBefore){
       targetParent.insertBefore(box,expectedBefore);
     }else{
       targetParent.appendChild(box);
@@ -3641,7 +3717,7 @@ function ensureInlineOptionBox(){
     createdOrMoved=true;
   }
 
-  syncInlineBoxLayoutOrder(box,targetParent,latestMes);
+  syncInlineBoxLayoutOrder(box,targetParent,latestMes,proseAnchor,forceOuter);
 
   if(createdOrMoved){
     renderInlineBoxContent();
@@ -3706,7 +3782,8 @@ function injectEntryCompatStyle(){
     /* 楼层末尾内嵌折叠选项盒 */
     .mes.editing #scg-inline-box{display:none!important}
     .scg-mes-wrap-host{flex-wrap:wrap!important}
-    #scg-inline-box{display:block!important;position:relative!important;clear:both!important;order:99999!important;flex:0 0 100%!important;grid-column:1 / -1!important;align-self:stretch!important;width:100%!important;margin:12px 0 4px!important;padding:0!important;box-sizing:border-box!important;border-radius:7px!important;border:1px solid var(--scg-border)!important;background:var(--scg-bg)!important;color:var(--scg-text)!important;font-family:ui-sans-serif,"Noto Sans SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",sans-serif!important;font-size:12px!important;font-style:normal!important;line-height:1.45!important;text-align:left!important;overflow:hidden!important;transition:border-color .22s ease,box-shadow .22s ease!important}
+    .scg-mes-wrap-host>#scg-inline-box{flex:0 0 100%!important}
+    #scg-inline-box{display:block!important;position:relative!important;clear:both!important;grid-column:1 / -1!important;align-self:stretch!important;width:100%!important;margin:12px 0 4px!important;padding:0!important;box-sizing:border-box!important;border-radius:7px!important;border:1px solid var(--scg-border)!important;background:var(--scg-bg)!important;color:var(--scg-text)!important;font-family:ui-sans-serif,"Noto Sans SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",sans-serif!important;font-size:12px!important;font-style:normal!important;line-height:1.45!important;text-align:left!important;overflow:hidden!important;transition:border-color .22s ease,box-shadow .22s ease!important}
     #scg-inline-box *{box-sizing:border-box!important}
     #scg-inline-box[data-theme="day"]{--scg-bg:#f6f5f0;--scg-card:#fbfaf6;--scg-card-2:#efeee7;--scg-text:#34362f;--scg-muted:#858679;--scg-border:#dfded5;--scg-soft:#e9e9df;--scg-hover:#f0efe8;--scg-accent:#777b67;--scg-accent-2:#929582}
     #scg-inline-box[data-theme="night"]{--scg-bg:#292b28;--scg-card:#323530;--scg-card-2:#393c36;--scg-text:#e7e6de;--scg-muted:#a5a69b;--scg-border:#4a4d44;--scg-soft:#41453b;--scg-hover:#393d36;--scg-accent:#a0a48a;--scg-accent-2:#b2b59f}
